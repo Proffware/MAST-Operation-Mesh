@@ -2,6 +2,8 @@
 
 MASS Portal is a self-hosted remote management, desktop control, and distributed local AI orchestration stack built for direct control over your own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a **Master WebUI Control Panel** (`:6280`), **native GUI installers** (Windows WPF `.exe` and Linux Tkinter GUI), **1-click Join Token node enrollment**, and a Jetpack Compose Android app — providing live telemetry, interactive remote desktop streaming, a persistent remote shell, SHA-256 verified file transfers, unlimited node scaling (Base 16), and a **Distributed AGI Compute Mesh** with per-chat persistent `mem.md` memory and full Markdown/diagram rendering.
 
+For more about the next update, check out [DEVLOG.md](./DEVLOG.md).
+
 > **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
 >
 > **Upgrade Recommended (`v6.0.0` and earlier):** Upgrading to `v6.1.0` introduces **1-click Join Token node enrollment** (`+ Add Node` in WebUI / `mass-cli node join-token` / `mass_node --enroll`), **native GUI installers** (`MASS-Portal-Installer.exe` on Windows & `mass_installer_gui.py` on Linux), and automatic local certificate CN repair — eliminating manual certificate copying when adding worker nodes while keeping strict per-node ECDSA P-256 mTLS (`CN == node_id`). See [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) or run EUS with `--readme`.
