@@ -56,7 +56,6 @@ The docs should say what's finished and what isn't.
 - secrets stay out of the repo, installer and backups, scan before every push
 - private repo first
 - telemetry off by default
-- the license key code conflicts with AGPLv3, I need to decide what to do with it
 - keep the status list accurate
 - write down what breaks
 
