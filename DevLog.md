@@ -79,4 +79,4 @@ Android is still on the previous version.
 
 ### Before trying V7
 
-It's a pre release. Don't run it on machines you care about or on anyone else's machines. The agent runs with admin rights, so a bug in it affects every machine it manages. Use a VM or a spare PC. If you find a security problem, tell me privately instead of posting it publicly.
+It's a pre release. Don't run it on machines you care about or on anyone else's machines. The agent runs with admin rights, so a bug in it affects every machine it manages. Use a VM or a spare PC. If you find a security problem, tell me privately instead of posting it publicly. I am going to publish a full version in releases. 
