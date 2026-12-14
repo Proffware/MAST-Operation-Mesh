@@ -49,7 +49,7 @@ jobs:
           $pkg = Join-Path $env:RUNNER_TEMP 'pkg-win-x64'
           $relOut = Join-Path $pkg 'build\Release'
           New-Item -ItemType Directory -Force -Path $relOut | Out-Null
-          foreach ($f in @('mass_master.exe','mass_node.exe','mass-cli.exe','mass_keygen.exe','libssl-3-x64.dll','libcrypto-3-x64.dll','sqlite3.dll')) {
+          foreach ($f in @('mass_master.exe','mass_node.exe','mass-cli.exe','libssl-3-x64.dll','libcrypto-3-x64.dll','sqlite3.dll')) {
             $src = Join-Path 'backend\build\Release' $f
             if (-not (Test-Path $src)) { throw "Missing built file: $src" }
             Copy-Item $src $relOut -Force
@@ -110,7 +110,7 @@ jobs:
           VER="$(tr -d ' \t\r\n' < backend/VERSION)"
           PKG="${RUNNER_TEMP}/pkg-linux-x64"
           mkdir -p "${PKG}/build" "${PKG}/scripts" "${RUNNER_TEMP}/dist-linux-x64"
-          for b in mass_master mass_node mass-cli mass_keygen; do
+          for b in mass_master mass_node mass-cli; do
             install -m 0755 "backend/build/${b}" "${PKG}/build/${b}"
           done
           for sf in VERSION README.md SECURITY.md starter_guide.md; do
@@ -156,7 +156,7 @@ jobs:
           VER="$(tr -d ' \t\r\n' < backend/VERSION)"
           PKG="${RUNNER_TEMP}/pkg-linux-arm64"
           mkdir -p "${PKG}/build" "${PKG}/scripts" "${RUNNER_TEMP}/dist-linux-arm64"
-          for b in mass_master mass_node mass-cli mass_keygen; do
+          for b in mass_master mass_node mass-cli; do
             install -m 0755 "backend/build/${b}" "${PKG}/build/${b}"
           done
           for sf in VERSION README.md SECURITY.md starter_guide.md; do

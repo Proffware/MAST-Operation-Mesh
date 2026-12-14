@@ -687,7 +687,6 @@ int MasterServer::run() {
         const std::string node_id = body.value("node_id", "");
         const std::string csr_pem = body.value("csr_pem", "");
         const std::string hostname = body.value("hostname", "");
-        const std::string req_ip = body.value("ip", "");
         if (token.empty() || node_id.empty() || csr_pem.empty()) {
             send_json(res, 400, {{"ok", false}, {"error", "token, node_id, and csr_pem are required (node private key must be generated on the node)"}});
             return;
@@ -4007,7 +4006,7 @@ int MasterServer::run() {
         int ctrl_port = 8445;
         const std::string raw_ctrl = body.value("control_url", "");
         if (!raw_ctrl.empty()) {
-            const auto [parsed_h, parsed_p] = parse_host_port(raw_ctrl, 8445);
+            const int parsed_p = parse_host_port(raw_ctrl, 8445).second;
             if (parsed_p >= 1024 && parsed_p <= 65535) ctrl_port = parsed_p;
         }
         std::string control_url = "https://" + reported_ip + ":" + std::to_string(ctrl_port);

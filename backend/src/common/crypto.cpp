@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -1991,8 +1992,8 @@ bool write_private_key_file_restricted(const std::filesystem::path &path,
     off += static_cast<std::size_t>(n);
   }
   if (write_ok) {
-    (void)::fchmod(fd, 0600);
-    (void)::fsync(fd);
+    if (::fchmod(fd, 0600) != 0) {}
+    if (::fsync(fd) != 0) {}
   }
   ::close(fd);
   if (!write_ok) {

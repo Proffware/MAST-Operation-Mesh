@@ -26,6 +26,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 #endif
@@ -1010,7 +1011,7 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
                 return make_rmm_res("agent.self_update", false, 1, "Failed to stage verified binary", "", "Restricted staging write failed");
             }
 #ifndef _WIN32
-            (void)::chmod(staged.c_str(), 0755);
+            if (::chmod(staged.c_str(), 0755) != 0) {}
 #endif
             const bool had_old = std::filesystem::exists(dst, ec);
             if (had_old) {

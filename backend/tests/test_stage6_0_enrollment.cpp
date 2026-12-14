@@ -249,17 +249,54 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
     ASSERT_FALSE(ca.ca_cert_pem.empty());
     ASSERT_EQ(ca.ca_sha256_hex.size(), 64u);
 
-    // Issue server cert for loopback 127.0.0.1 signed by test CA
-    const auto srv_csr = mass::crypto::generate_node_key_and_csr("test-master-srv");
-    ASSERT_TRUE(srv_csr.ok);
-    const auto srv_cert = mass::crypto::sign_node_csr_mtls_certificate(
-        ca.ca_cert_pem, ca.ca_key_pem, srv_csr.csr_pem, "test-master-srv", {"127.0.0.1"}, {"localhost"}, 90);
-    ASSERT_TRUE(srv_cert.ok);
+    // Issue master server cert with CN=mass-master for loopback 127.0.0.1 signed by test CA
+    auto srv_kp = mass::crypto::generate_ecdsa_p256_keypair();
+    ASSERT_TRUE(srv_kp.has_value());
+    std::string srv_cert_pem;
+    {
+        mass::raii::BioPtr ca_cbio(BIO_new_mem_buf(ca.ca_cert_pem.data(), static_cast<int>(ca.ca_cert_pem.size())));
+        mass::raii::X509Ptr ca_x509_obj(PEM_read_bio_X509(ca_cbio.get(), nullptr, nullptr, nullptr));
+        mass::raii::BioPtr ca_kbio(BIO_new_mem_buf(ca.ca_key_pem.data(), static_cast<int>(ca.ca_key_pem.size())));
+        mass::raii::EvpPkeyPtr ca_pkey(PEM_read_bio_PrivateKey(ca_kbio.get(), nullptr, nullptr, nullptr));
+        mass::raii::BioPtr skbio(BIO_new_mem_buf(srv_kp->private_pem.data(), static_cast<int>(srv_kp->private_pem.size())));
+        mass::raii::EvpPkeyPtr srv_pkey(PEM_read_bio_PrivateKey(skbio.get(), nullptr, nullptr, nullptr));
+        mass::raii::X509Ptr scert(X509_new());
+        ASSERT_TRUE(ca_x509_obj && ca_pkey && srv_pkey && scert);
+        X509_set_version(scert.get(), 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(scert.get()), 2);
+        X509_gmtime_adj(X509_getm_notBefore(scert.get()), -300);
+        X509_gmtime_adj(X509_getm_notAfter(scert.get()), 90L * 86400L);
+        X509_set_pubkey(scert.get(), srv_pkey.get());
+        X509_NAME* subj = X509_get_subject_name(scert.get());
+        X509_NAME_add_entry_by_txt(subj, "CN", MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>("mass-master"), -1, -1, 0);
+        X509_set_issuer_name(scert.get(), X509_get_subject_name(ca_x509_obj.get()));
+        auto add_s_ext = [&](int nid, const char* val) {
+            X509V3_CTX ctx;
+            X509V3_set_ctx_nodb(&ctx);
+            X509V3_set_ctx(&ctx, ca_x509_obj.get(), scert.get(), nullptr, nullptr, 0);
+            X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, const_cast<char*>(val));
+            if (ext) {
+                X509_add_ext(scert.get(), ext, -1);
+                X509_EXTENSION_free(ext);
+            }
+        };
+        add_s_ext(NID_basic_constraints, "critical,CA:FALSE");
+        add_s_ext(NID_key_usage, "critical,digitalSignature,keyEncipherment");
+        add_s_ext(NID_ext_key_usage, "serverAuth,clientAuth");
+        add_s_ext(NID_subject_alt_name, "DNS:localhost,DNS:mass-master,IP:127.0.0.1");
+        ASSERT_GT(X509_sign(scert.get(), ca_pkey.get(), EVP_sha256()), 0);
+        mass::raii::BioPtr obio(BIO_new(BIO_s_mem()));
+        ASSERT_EQ(PEM_write_bio_X509(obio.get(), scert.get()), 1);
+        BUF_MEM* bptr = nullptr;
+        BIO_get_mem_ptr(obio.get(), &bptr);
+        srv_cert_pem.assign(bptr->data, bptr->length);
+    }
 
     const auto srv_crt_path = tmp_dir / "master.crt";
     const auto srv_key_path = tmp_dir / "master.key";
-    ASSERT_TRUE(write_text_file(srv_crt_path, srv_cert.cert_pem));
-    ASSERT_TRUE(write_text_file(srv_key_path, srv_csr.key_pem));
+    ASSERT_TRUE(write_text_file(srv_crt_path, srv_cert_pem));
+    ASSERT_TRUE(write_text_file(srv_key_path, srv_kp->private_pem));
 
     const auto db_path = tmp_dir / "enroll_state.db";
     mass::storage::Database db(db_path);
