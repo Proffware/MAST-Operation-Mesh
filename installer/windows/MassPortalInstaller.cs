@@ -39,8 +39,8 @@ namespace MassPortalInstaller
     public class MainWindow : Window
     {
         private const string TargetVersion = "7.0.0";
-        private const string FallbackReleaseTag = "EUS-7.0-rc1";
-        private const string GithubRepo = "Proffware/MAST-PORTAL";
+        private const string FallbackReleaseTag = "EUS-7.0-rc2";
+        private const string GithubRepo = "Proffware/MAST_Operation_Mesh";
 
         internal class ReleaseInfo
         {
