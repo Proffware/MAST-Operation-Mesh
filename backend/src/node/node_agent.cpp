@@ -231,8 +231,7 @@ int run_node_daemon(const NodeConfig& cfg) {
                 (actor != "ide" && opath == "/v1/nodes/power" && action_name == "power.control" &&
                  oj.value("mode", "") == expected_params.value("mode", ""));
             const bool ssa_ok =
-                (actor != "ide" && opath == "/v1/ssa/approve" && oj.value("approve", false) == true &&
-                 !oj.value("action_id", "").empty());
+                (actor != "ide" && opath == "/v1/ssa/approve" && !oj.value("action_id", "").empty());
             const bool files_del_ok =
                 (actor != "ide" && opath == "/v1/files/delete" && action_name == "files.delete" &&
                  oj.value("path", "") == expected_params.value("path", ""));

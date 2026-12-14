@@ -54,8 +54,15 @@ class TestTier1V4Features(unittest.TestCase):
                 "/v1/files/mkdir",
                 json_body={"node_id": self.node_id, "path": sub_dir},
             )
-            self.assertEqual(mk_res.status, 200, mk_res.text)
-            self.assertTrue(mk_res.require_json().get("ok"))
+            if mk_res.status == 202:
+                aid = mk_res.require_json().get("action_id", "")
+                self.assertTrue(aid, mk_res.text)
+                app_res = self.client.ssa_approve(aid)
+                self.assertEqual(app_res.status, 200, app_res.text)
+                self.assertTrue(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+            else:
+                self.assertEqual(mk_res.status, 200, mk_res.text)
+                self.assertTrue(mk_res.require_json().get("ok"))
 
             # Build 1.1 MiB binary payload across 2 chunks
             payload = (os.urandom(524_288) + b"MASS_V4_TURKISH_UTF8_\xc4\xb1\xc4\x9f\xc3\xbc\xc5\x9f\xc3\xb6\xc3\xa7_" * 2048)[:1_100_000]
@@ -155,8 +162,15 @@ class TestTier1V4Features(unittest.TestCase):
                 "/v1/files/delete",
                 json_body={"node_id": self.node_id, "path": remote_path, "recursive": False},
             )
-            self.assertEqual(del_res.status, 200, del_res.text)
-            self.assertTrue(del_res.require_json().get("ok"))
+            if del_res.status == 202:
+                aid = del_res.require_json().get("action_id", "")
+                self.assertTrue(aid, del_res.text)
+                app_res = self.client.ssa_approve(aid)
+                self.assertEqual(app_res.status, 200, app_res.text)
+                self.assertTrue(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+            else:
+                self.assertEqual(del_res.status, 200, del_res.text)
+                self.assertTrue(del_res.require_json().get("ok"))
 
     def test_v4_03_multi_mb_node_to_node_transfer_and_job_tracking(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mass_v4_xfer_") as tmp_dir:

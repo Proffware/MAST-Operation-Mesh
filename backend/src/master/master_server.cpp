@@ -1008,6 +1008,7 @@ int MasterServer::run() {
                 return;
             }
             if (cv.decision == rmm::PolicyDecision::PendingApproval) {
+                db_.append_audit_log("android_portal", "console_exec:" + masked_cmd, target_node_id, "pending_approval");
                 rmm_store_.append_immutable_audit("android_portal", "admin", "shell.exec", target_node_id, "", "pending_approval", "source=android_console | " + cv.reason);
                 send_portal_json(res, 202, {{"ok", false}, {"status", "awaiting_approval"}, {"requires_approval", true}, {"error", cv.reason}}, ctx);
                 return;
@@ -3747,6 +3748,11 @@ int MasterServer::run() {
         const std::string mode = body.value("mode", "");
         if (node_id.empty() || mode.empty()) {
             send_portal_json(res, 400, {{"error", "node_id and mode are required"}}, ctx);
+            return;
+        }
+        if (mode != "shutdown" && mode != "restart" && mode != "sleep" &&
+            mode != "hibernate" && mode != "lock" && mode != "logoff" && mode != "cancel") {
+            send_portal_json(res, 400, {{"ok", false}, {"error", "Invalid power mode: " + mode}}, ctx);
             return;
         }
         auto ep = resolve_node_endpoint(node_id);

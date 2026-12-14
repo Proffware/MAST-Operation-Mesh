@@ -77,6 +77,7 @@ std::string to_lower_str(std::string s) {
     return s;
 }
 
+#ifdef _WIN32
 std::string ps_escape_single(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
@@ -87,7 +88,6 @@ std::string ps_escape_single(const std::string& s) {
     return out;
 }
 
-#ifdef _WIN32
 std::string win_wide_to_utf8(const std::wstring& ws) {
     if (ws.empty()) return {};
     const int n = WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);

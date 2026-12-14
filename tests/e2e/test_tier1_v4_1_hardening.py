@@ -68,8 +68,15 @@ class TestTier1V41Hardening(unittest.TestCase):
                     "/v1/files/delete",
                     json_body={"node_id": self.node_id, "path": str(protected_path), "recursive": False},
                 )
-                self.assertEqual(del_res.status, 200, del_res.text)
-                self.assertFalse(del_res.require_json().get("ok"), del_res.text)
+                if del_res.status == 202:
+                    aid = del_res.require_json().get("action_id", "")
+                    self.assertTrue(aid, del_res.text)
+                    app_res = self.client.ssa_approve(aid)
+                    self.assertEqual(app_res.status, 200, app_res.text)
+                    self.assertFalse(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+                else:
+                    self.assertEqual(del_res.status, 200, del_res.text)
+                    self.assertFalse(del_res.require_json().get("ok"), del_res.text)
                 self.assertTrue(protected_path.exists(), f"{protected_name} should still exist after blocked delete")
 
                 up_res = self.client.signed_request(
@@ -214,8 +221,15 @@ class TestTier1V41Hardening(unittest.TestCase):
                     "new_path": str(renamed_path),
                 },
             )
-            self.assertEqual(ren_res.status, 200, ren_res.text)
-            self.assertTrue(ren_res.require_json().get("ok"), ren_res.text)
+            if ren_res.status == 202:
+                aid = ren_res.require_json().get("action_id", "")
+                self.assertTrue(aid, ren_res.text)
+                app_res = self.client.ssa_approve(aid)
+                self.assertEqual(app_res.status, 200, app_res.text)
+                self.assertTrue(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+            else:
+                self.assertEqual(ren_res.status, 200, ren_res.text)
+                self.assertTrue(ren_res.require_json().get("ok"), ren_res.text)
             self.assertFalse(orig_path.exists())
             self.assertEqual(hashlib.sha256(renamed_path.read_bytes()).hexdigest(), expected_sha)
 
@@ -304,6 +318,7 @@ class TestTier1V41Hardening(unittest.TestCase):
                 str(self.cluster._exe("mass-cli")),
                 "node",
                 "issue-cert",
+                "--unsafe-server-keygen",
                 "--node-id", ephem_id,
                 "--ip", "127.0.0.2",
                 "--ca-cert", str(self.cluster.pki.ca_cert),

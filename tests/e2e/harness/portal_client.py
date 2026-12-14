@@ -219,11 +219,10 @@ class MassPortalClient:
             conn.close()
 
     def sign_canonical(self, method: str, path: str, nonce: str, body: str | bytes) -> str:
-        """Compute Base64(ASN.1 DER ECDSA-P256-SHA256) over METHOD\\nPATH\\nNONCE\\nSHA256_HEX(BODY)."""
-        path_no_query = path.split("?", 1)[0]
+        """Compute Base64(ASN.1 DER ECDSA-P256-SHA256) over METHOD\\nTARGET\\nNONCE\\nSHA256_HEX(BODY)."""
         body_bytes = body if isinstance(body, bytes) else body.encode("utf-8")
         body_hash = hashlib.sha256(body_bytes).hexdigest()
-        canonical = f"{method.upper()}\n{path_no_query}\n{nonce}\n{body_hash}"
+        canonical = f"{method.upper()}\n{path}\n{nonce}\n{body_hash}"
         der_sig = self._private_key.sign(canonical.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
         return base64.b64encode(der_sig).decode("ascii")
 

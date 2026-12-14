@@ -97,21 +97,20 @@ class TestTier2F9AndroidSettings(unittest.TestCase):
         self.assertIn("Kısıtlı Mod • Onay Gerekli", ssa_kt)
 
     def test_f9_ecdsa_query_strip_signing_parity_live_master(self) -> None:
-        # Android MassApiClient.signedRequest signs path.substringBefore("?") while sending full path.
-        # MassPortalClient.signed_request matches this; verify live Master accepts stripped-query sig
-        # and rejects a signature computed WITH the query string included.
+        # Hardened V7 security contract: Android and Master MUST sign the full target (path + query string)
+        # to prevent query parameter tampering over TLS-terminating tunnels; stripped-query sigs are rejected (401).
         resp_ok = self.client.signed_request("GET", "/v1/health?parity=1&mode=TamErisim")
         self.assertEqual(resp_ok.status, 200, resp_ok.text)
         self.assertEqual(resp_ok.require_json().get("status"), "ok")
 
         nonce = self.client.get_challenge()
-        # Manually compute signature WITHOUT stripping query (violating contract)
+        # Manually compute signature WITH query stripped (violating hardened full-target contract)
         import hashlib
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
 
         empty_sha = hashlib.sha256(b"").hexdigest()
-        bad_canonical = f"GET\n/v1/health?parity=1\n{nonce}\n{empty_sha}".encode("utf-8")
+        bad_canonical = f"GET\n/v1/health\n{nonce}\n{empty_sha}".encode("utf-8")
         bad_der = self.client.private_key.sign(bad_canonical, ec.ECDSA(hashes.SHA256()))
         bad_sig = base64.b64encode(bad_der).decode("ascii")
 

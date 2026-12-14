@@ -1155,7 +1155,7 @@ void mount_webui_routes(
         if (sc == 200 && q["format"] == "prometheus" && body.contains("prometheus") && body["prometheus"].is_string()) {
             apply_security_headers(res, false);
             res.status = 200;
-            res.set_content(body["prometheus"].get<std::string>(), "text/plain; version=0.0.4; charset=utf-8");
+            res.set_content(body.value("prometheus", std::string{}), "text/plain; version=0.0.4; charset=utf-8");
             return;
         }
         send_webui_json(res, sc, body);

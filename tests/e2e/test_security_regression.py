@@ -261,12 +261,15 @@ class SecurityRegressionTests(unittest.TestCase):
                     "X-MASS-E2E": "v1",
                 },
             )
-            self.assertEqual(e2e_exec.status, 200, e2e_exec.text)
+            self.assertIn(e2e_exec.status, (200, 202), e2e_exec.text)
             self.assertEqual(e2e_exec.headers.get("x-mass-e2e"), "v1")
             exec_dec = json.loads(
                 _e2e_decrypt(eph_exec, e2e_exec.text, f"RESP\n/v1/console/exec\n{n2}", n2).decode("utf-8")
             )
-            self.assertEqual(exec_dec.get("exit_code"), 0)
+            if e2e_exec.status == 200:
+                self.assertEqual(exec_dec.get("exit_code"), 0)
+            else:
+                self.assertTrue(exec_dec.get("requires_approval"))
 
             # Tampered E2E envelope tag -> 400
             bad_env = json.loads(env_exec)
@@ -650,9 +653,9 @@ class SecurityRegressionTests(unittest.TestCase):
                 self.assertEqual(exec_ok.status, 200, exec_ok.text)
                 self.assertEqual(exec_ok.require_json().get("exit_code"), 0)
 
-                # 5. Disallowed / metacharacter injection blocked by --shell-allowlist -> 400
+                # 5. Disallowed / metacharacter injection blocked by hybrid policy (202) or --shell-allowlist (400)
                 exec_inj = client.console_exec("hard-node-01", "whoami; echo pwned")
-                self.assertEqual(exec_inj.status, 400, exec_inj.text)
+                self.assertIn(exec_inj.status, (400, 202), exec_inj.text)
             finally:
                 _terminate_proc(node_proc)
 

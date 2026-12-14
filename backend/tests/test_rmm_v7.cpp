@@ -1659,7 +1659,7 @@ TEST(RmmV7SmtpAndPatchHardeningTest, SmtpValidationSsrfHeaderSanitizeAndChannelM
     ASSERT_EQ(ok_res.normalized.to_addrs.size(), 2u);
 
     // 2. NEGATIVE: SSRF blocks localhost, loopback, cloud metadata, and RFC1918 unless allow_private_relay
-    for (const std::string& bad_host : {"localhost", "127.0.0.1", "169.254.169.254", "192.168.1.50"}) {
+    for (const char* bad_host : {"localhost", "127.0.0.1", "169.254.169.254", "192.168.1.50"}) {
         auto cfg = valid_cfg;
         cfg["smtp_host"] = bad_host;
         const auto bad = validate_smtp_config(cfg, false);
