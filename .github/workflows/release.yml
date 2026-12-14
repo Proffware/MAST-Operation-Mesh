@@ -1,4 +1,4 @@
-name: MASS Portal Release
+name: Mast Operation Mesh Release
 
 on:
   push:
@@ -211,9 +211,9 @@ jobs:
             export MASS_KEYSTORE_FILE="${KS_FILE}"
             ./gradlew --no-daemon assembleRelease
             rm -f "${KS_FILE}"
-            cp app/build/outputs/apk/release/app-release.apk "${OUT}/MASS-Portal-v${VER}-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "${OUT}/Mast-Operation-Mesh-v${VER}-release.apk"
           else
-            cp app/build/outputs/apk/debug/app-debug.apk "${OUT}/MASS-Portal-v${VER}-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "${OUT}/Mast-Operation-Mesh-v${VER}-debug.apk"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -326,7 +326,7 @@ jobs:
               if table_md not in body:
                   body += "\n\n## Release Assets (SHA-256)\n\n" + table_md
           else:
-              body = f"# MASS Portal v{ver} ({tag})\n\n## Release Assets (SHA-256)\n\n{table_md}"
+              body = f"# Mast Operation Mesh v{ver} ({tag})\n\n## Release Assets (SHA-256)\n\n{table_md}"
           with open(os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md"), "w", encoding="utf-8") as f:
               f.write(body + "\n")
           PYEOF
@@ -339,12 +339,16 @@ jobs:
         run: |
           REL="${RUNNER_TEMP}/release-out"
           NOTES="${RUNNER_TEMP}/release_notes.md"
-          TITLE="MASS Portal v${VER} (${TAG})"
+          TITLE="Mast Operation Mesh v${VER} (${TAG})"
+          PRERELEASE_FLAG=""
+          case "${TAG}" in
+            *-rc*|*-RC*|*RC*) PRERELEASE_FLAG="--prerelease" ;;
+          esac
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${REL}"/* --clobber
-            gh release edit "${TAG}" --title "${TITLE}" --notes-file "${NOTES}"
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG}
           elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}"
+            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG}
           else
-            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" --target "${GITHUB_SHA}"
+            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG} --target "${GITHUB_SHA}"
           fi

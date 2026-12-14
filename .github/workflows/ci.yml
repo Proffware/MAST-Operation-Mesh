@@ -1,4 +1,4 @@
-name: MASS Portal CI
+name: Mast Operation Mesh CI
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
         run: ctest --test-dir backend/build --output-on-failure
       - name: Validate shell scripts syntax
         run: |
-          for f in backend/*.bash backend/*.sh backend/scripts/*.sh eus/*.sh; do
+          for f in backend/*.bash backend/*.sh backend/scripts/*.sh; do
             if [ -f "$f" ]; then bash -n "$f"; fi
           done
 

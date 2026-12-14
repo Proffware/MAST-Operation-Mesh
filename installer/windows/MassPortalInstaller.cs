@@ -40,7 +40,7 @@ namespace MassPortalInstaller
     {
         private const string TargetVersion = "7.0.0";
         private const string ReleaseTag = "EUS-7.0";
-        private const string GithubRepo = "Proffware/MASS-PORTAL";
+        private const string GithubRepo = "Proffware/MAST-PORTAL";
 
         // Warm Obsidian & Cream palette (matches Master WebUI)
         private static readonly SolidColorBrush BgBrush = HexBrush("#0B0A08");

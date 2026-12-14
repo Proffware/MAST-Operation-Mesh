@@ -59,7 +59,9 @@ class TestTier1V4Features(unittest.TestCase):
                 self.assertTrue(aid, mk_res.text)
                 app_res = self.client.ssa_approve(aid)
                 self.assertEqual(app_res.status, 200, app_res.text)
-                self.assertTrue(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+                app_j = app_res.require_json()
+                ar = app_j.get("action_result") or app_j.get("executed_action") or {}
+                self.assertTrue(ar.get("ok"), app_res.text)
             else:
                 self.assertEqual(mk_res.status, 200, mk_res.text)
                 self.assertTrue(mk_res.require_json().get("ok"))
@@ -167,7 +169,9 @@ class TestTier1V4Features(unittest.TestCase):
                 self.assertTrue(aid, del_res.text)
                 app_res = self.client.ssa_approve(aid)
                 self.assertEqual(app_res.status, 200, app_res.text)
-                self.assertTrue(app_res.require_json().get("executed_action", {}).get("ok"), app_res.text)
+                app_j = app_res.require_json()
+                ar = app_j.get("action_result") or app_j.get("executed_action") or {}
+                self.assertTrue(ar.get("ok"), app_res.text)
             else:
                 self.assertEqual(del_res.status, 200, del_res.text)
                 self.assertTrue(del_res.require_json().get("ok"))

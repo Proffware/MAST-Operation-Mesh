@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="6.1.0.0" processorArchitecture="amd64" name="MASS.Portal.Installer" type="win32"/>
-  <description>MASS Portal V6.1.0 GUI Installer &amp; Fleet Manager</description>
+  <description>Mast Operation Mesh V7.0.0 GUI Installer &amp; Fleet Manager</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

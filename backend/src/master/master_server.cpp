@@ -2869,7 +2869,12 @@ int MasterServer::run() {
             send_portal_json(res, 409, {{"error", app_chk.error}}, ctx);
             return;
         }
-        const httplib::Headers origin_hdrs = make_origin_fwd_headers(ctx);
+        // When the phone request is E2E-encrypted, ctx.raw_wire_body is AES-GCM ciphertext that mass_node
+        // cannot inspect for action_id. Master has already verified the phone's ECDSA signature, decrypted
+        // the E2E envelope, and verified the single-use approval token (action_id + params_hash + TTL);
+        // leaving origin_hdrs empty lets execute_action_unchecked_ sign the exact (action, params) with
+        // Master's trusted ECDSA P-256 authority key, which mass_node verifies strictly.
+        const httplib::Headers origin_hdrs = ctx.e2e_encrypted ? httplib::Headers{} : make_origin_fwd_headers(ctx);
         GatedActionRequest app_req;
         app_req.action_id = target_pending.action_id;
         app_req.node_id = target_pending.target_node_id;

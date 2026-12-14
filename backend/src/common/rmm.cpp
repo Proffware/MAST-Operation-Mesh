@@ -1493,9 +1493,25 @@ bool is_secret_protected(const std::string& stored) {
 }
 
 namespace {
+std::string get_env_str_safe(const char* name) {
+#ifdef _WIN32
+    char* buf = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&buf, &len, name) == 0 && buf != nullptr) {
+        std::string out(buf);
+        std::free(buf);
+        return out;
+    }
+    return {};
+#else
+    const char* v = std::getenv(name);
+    return (v && *v) ? std::string(v) : std::string();
+#endif
+}
+
 std::optional<std::vector<std::uint8_t>> load_or_create_secret_key_file() {
-    const char* env_p = std::getenv("MASS_SECRETS_KEY_PATH");
-    const std::filesystem::path key_path = (env_p && *env_p)
+    const std::string env_p = get_env_str_safe("MASS_SECRETS_KEY_PATH");
+    const std::filesystem::path key_path = !env_p.empty()
         ? std::filesystem::path(env_p)
         : std::filesystem::path("mass_secrets.key");
     std::error_code ec;
