@@ -39,8 +39,20 @@ namespace MassPortalInstaller
     public class MainWindow : Window
     {
         private const string TargetVersion = "7.0.0";
-        private const string ReleaseTag = "EUS-7.0";
+        private const string FallbackReleaseTag = "EUS-7.0-rc1";
         private const string GithubRepo = "Proffware/MAST-PORTAL";
+
+        internal class ReleaseInfo
+        {
+            public string Tag = "";
+            public string Version = "";
+            public bool IsPrerelease = false;
+            public string ZipUrl = "";
+            public string SumsUrl = "";
+        }
+
+        private ReleaseInfo _latestRelease = null;
+        private TextBlock _versionBadgeLbl;
 
         // Warm Obsidian & Cream palette (matches Master WebUI)
         private static readonly SolidColorBrush BgBrush = HexBrush("#0B0A08");
@@ -75,7 +87,7 @@ namespace MassPortalInstaller
 
         private TextBox _mgDirBox;
         private TextBlock _mgStatusText;
-        private Button _mgRefreshBtn, _mgWebUiBtn, _mgJoinBtn, _mgPairBtn, _mgRestartBtn, _mgStopBtn, _mgRepairCertBtn;
+        private Button _mgRefreshBtn, _mgUpdateBtn, _mgWebUiBtn, _mgJoinBtn, _mgPairBtn, _mgRestartBtn, _mgStopBtn, _mgRepairCertBtn;
 
         private ProgressBar _progressBar;
         private TextBlock _statusLine;
@@ -105,6 +117,7 @@ namespace MassPortalInstaller
             ApplyLanguage();
             SwitchTab(0);
             RefreshManageStatus();
+            var _ = CheckLatestReleaseInBackgroundAsync();
         }
 
         private string T(string tr, string en)
@@ -132,11 +145,12 @@ namespace MassPortalInstaller
             });
             titleRow.Children.Add(new TextBlock
             {
-                Text = "MASS PORTAL",
+                Text = "MAST OPERATION MESH",
                 FontSize = 19,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = CreamBrush
             });
+            _versionBadgeLbl = new TextBlock { Text = "V" + TargetVersion, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Text2Brush };
             titleRow.Children.Add(new Border
             {
                 Background = Surface2Brush,
@@ -146,7 +160,7 @@ namespace MassPortalInstaller
                 Padding = new Thickness(8, 2, 8, 2),
                 Margin = new Thickness(10, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = "V" + TargetVersion, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Text2Brush }
+                Child = _versionBadgeLbl
             });
             titleStack.Children.Add(titleRow);
             _subTitleLbl = new TextBlock
@@ -560,7 +574,9 @@ namespace MassPortalInstaller
             g.Children.Add(statusBorder);
 
             var row1 = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
-            _mgWebUiBtn = MakeButton("", true, double.NaN, 36); _mgWebUiBtn.Margin = new Thickness(0, 0, 8, 8);
+            _mgUpdateBtn = MakeButton("", true, double.NaN, 36); _mgUpdateBtn.Margin = new Thickness(0, 0, 8, 8);
+            _mgUpdateBtn.Click += async (s, e) => await CheckAndApplyUpdateAsync(_mgDirBox.Text.Trim());
+            _mgWebUiBtn = MakeButton("", false, double.NaN, 36); _mgWebUiBtn.Margin = new Thickness(0, 0, 8, 8);
             _mgWebUiBtn.Click += (s, e) => OpenUrl("http://127.0.0.1:6280");
             _mgJoinBtn = MakeButton("", false, double.NaN, 36); _mgJoinBtn.Margin = new Thickness(0, 0, 8, 8);
             _mgJoinBtn.Click += async (s, e) => await GenerateAndCopyJoinTokenAsync(_mgDirBox.Text.Trim());
@@ -575,6 +591,7 @@ namespace MassPortalInstaller
             _mgStopBtn.Foreground = DangerBrush;
             _mgStopBtn.Click += async (s, e) => await StopServicesAsync();
 
+            row1.Children.Add(_mgUpdateBtn);
             row1.Children.Add(_mgWebUiBtn);
             row1.Children.Add(_mgJoinBtn);
             row1.Children.Add(_mgPairBtn);
@@ -615,8 +632,8 @@ namespace MassPortalInstaller
             _tabManageBtn.Content = T("Yönetim & Durum", "Manage & Status");
 
             UpdateTaggedText(_panelMaster, "m_desc", T(
-                "Bu bilgisayarı MASS Master + WebUI (:6280) + Yerel Node olarak kurar veya V6.1.0'a yükseltir. Eski süreçleri Yönetici olarak kapatır, TLS/mTLS sertifikalarını (CN + LAN IP) otomatik ayarlar ve güvenlik duvarını açar.",
-                "Installs or upgrades this PC as MASS Master + WebUI (:6280) + Local Node. Cleanly stops elevated services, auto-configures/repairs TLS/mTLS certs (CN + LAN IP), and opens firewall ports."));
+                "Bu bilgisayarı Mast Operation Mesh Master + WebUI (:6280) + Yerel Node olarak kurar veya GitHub'daki en son sürüme yükseltir. Eski süreçleri Yönetici olarak kapatır, TLS/mTLS sertifikalarını (CN + LAN IP) otomatik ayarlar ve güvenlik duvarını açar.",
+                "Installs or upgrades this PC to the latest Mast Operation Mesh Master + WebUI (:6280) + Local Node from GitHub Releases. Cleanly stops elevated services, auto-configures/repairs TLS/mTLS certs (CN + LAN IP), and opens firewall ports."));
             UpdateTaggedText(_panelNode, "n_desc", T(
                 "Sertifika oluşturma veya dosya kopyalama yok! Master WebUI'dan (+ Add Node) aldığınız tek kullanımlık Join Token'ı yapıştırın; bu bilgisayara özel mTLS sertifikası otomatik alınır ve Master'a bağlanır.",
                 "No manual cert generation or file copying! Paste the single-use Join Token from Master WebUI (+ Add Node); a dedicated mTLS certificate is issued and installed automatically."));
@@ -641,6 +658,7 @@ namespace MassPortalInstaller
             _nInstallBtn.Content = T("Kur ve Master'a Bağlan", "Install & Connect Node");
 
             _mgRefreshBtn.Content = T("Yenile", "Refresh");
+            _mgUpdateBtn.Content = T("En Son Sürüme Güncelle", "Check & Update Latest");
             _mgWebUiBtn.Content = T("WebUI Aç (:6280)", "Open WebUI (:6280)");
             _mgJoinBtn.Content = T("Join Token Üret + Kopyala", "Copy Node Join Token");
             _mgPairBtn.Content = T("Android Eşleştirme Kodu", "Android Pair Code");
@@ -691,6 +709,7 @@ namespace MassPortalInstaller
             {
                 _mInstallBtn.IsEnabled = !busy;
                 _nInstallBtn.IsEnabled = !busy;
+                if (_mgUpdateBtn != null) _mgUpdateBtn.IsEnabled = !busy;
                 _mgRestartBtn.IsEnabled = !busy;
                 _mgStopBtn.IsEnabled = !busy;
                 _mgRepairCertBtn.IsEnabled = !busy;
@@ -885,6 +904,127 @@ namespace MassPortalInstaller
             return null;
         }
 
+        private static int[] ParseVersionKey(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return new[] { 0, 0, 0, 0, 0 };
+            var m = Regex.Match(raw, @"(\d+)\.(\d+)(?:\.(\d+))?(?:[-_.]?(?:rc|beta|alpha)[-_.]?(\d+))?", RegexOptions.IgnoreCase);
+            if (!m.Success) return new[] { 0, 0, 0, 0, 0 };
+            int maj = int.Parse(m.Groups[1].Value);
+            int min = int.Parse(m.Groups[2].Value);
+            int pat = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
+            bool isPre = Regex.IsMatch(raw, @"(?i)(rc|alpha|beta|pre)");
+            int preNum = m.Groups[4].Success ? int.Parse(m.Groups[4].Value) : 0;
+            return new[] { maj, min, pat, isPre ? 0 : 1, preNum };
+        }
+
+        private static int CompareVersionKeys(int[] a, int[] b)
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                if (a[i] != b[i]) return a[i].CompareTo(b[i]);
+            }
+            return 0;
+        }
+
+        private static string ExtractNormalizedVersion(string tag)
+        {
+            var m = Regex.Match(tag ?? "", @"(\d+)\.(\d+)(?:\.(\d+))?");
+            if (!m.Success) return TargetVersion;
+            return m.Groups[1].Value + "." + m.Groups[2].Value + "." + (m.Groups[3].Success ? m.Groups[3].Value : "0");
+        }
+
+        private async Task<ReleaseInfo> ResolveLatestReleaseAsync(bool forceRefresh)
+        {
+            if (_latestRelease != null && !forceRefresh) return _latestRelease;
+            try
+            {
+                string apiUrl = "https://api.github.com/repos/" + GithubRepo + "/releases?per_page=15";
+                string json;
+                using (var wc = new WebClient())
+                {
+                    wc.Encoding = Encoding.UTF8;
+                    wc.Headers.Add("User-Agent", "MastOperationMesh-Installer/" + TargetVersion);
+                    wc.Headers.Add("Accept", "application/vnd.github+json");
+                    json = await wc.DownloadStringTaskAsync(new Uri(apiUrl));
+                }
+
+                // Match each release tag_name and check whether that exact tag has both required assets in the JSON payload.
+                var tagMatches = Regex.Matches(json, @"""tag_name""\s*:\s*""([^""]+)""");
+                ReleaseInfo best = null;
+                int[] bestKey = null;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (Match tm in tagMatches)
+                {
+                    string tag = tm.Groups[1].Value.Trim();
+                    if (string.IsNullOrEmpty(tag) || !seen.Add(tag)) continue;
+
+                    // Check draft flag near this tag_name (within 400 chars after tag_name)
+                    int startIdx = tm.Index;
+                    int sliceLen = Math.Min(500, json.Length - startIdx);
+                    string hdrSlice = json.Substring(startIdx, sliceLen);
+                    if (Regex.IsMatch(hdrSlice, @"""draft""\s*:\s*true")) continue;
+                    bool isPre = Regex.IsMatch(hdrSlice, @"""prerelease""\s*:\s*true") || Regex.IsMatch(tag, @"(?i)(rc|alpha|beta|pre)");
+
+                    string expectedPrefix = "/releases/download/" + tag + "/";
+                    string zipUrl = "https://github.com/" + GithubRepo + expectedPrefix + "mass-backend-windows-x64.zip";
+                    string sumsUrl = "https://github.com/" + GithubRepo + expectedPrefix + "SHA256SUMS.txt";
+
+                    bool hasZip = json.IndexOf(expectedPrefix + "mass-backend-windows-x64.zip", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool hasSums = json.IndexOf(expectedPrefix + "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!hasZip || !hasSums) continue;
+
+                    int[] key = ParseVersionKey(tag);
+                    if (best == null || CompareVersionKeys(key, bestKey) > 0)
+                    {
+                        best = new ReleaseInfo
+                        {
+                            Tag = tag,
+                            Version = ExtractNormalizedVersion(tag),
+                            IsPrerelease = isPre,
+                            ZipUrl = zipUrl,
+                            SumsUrl = sumsUrl
+                        };
+                        bestKey = key;
+                    }
+                }
+
+                if (best != null)
+                {
+                    _latestRelease = best;
+                    return best;
+                }
+            }
+            catch
+            {
+                // Fallback below if GitHub API is offline or rate-limited
+            }
+
+            string fbBase = string.Format("https://github.com/{0}/releases/download/{1}", GithubRepo, FallbackReleaseTag);
+            return new ReleaseInfo
+            {
+                Tag = FallbackReleaseTag,
+                Version = TargetVersion,
+                IsPrerelease = FallbackReleaseTag.IndexOf("rc", StringComparison.OrdinalIgnoreCase) >= 0,
+                ZipUrl = fbBase + "/mass-backend-windows-x64.zip",
+                SumsUrl = fbBase + "/SHA256SUMS.txt"
+            };
+        }
+
+        private async Task CheckLatestReleaseInBackgroundAsync()
+        {
+            var rel = await ResolveLatestReleaseAsync(true);
+            if (rel == null || string.IsNullOrEmpty(rel.Tag)) return;
+            Dispatcher.Invoke(new Action(() =>
+            {
+                if (_versionBadgeLbl != null)
+                {
+                    _versionBadgeLbl.Text = "Latest: " + rel.Tag;
+                }
+                RefreshManageStatus();
+            }));
+        }
+
         private async Task<bool> InstallBinariesAsync(string installDir, bool preferLocal)
         {
             Directory.CreateDirectory(installDir);
@@ -896,7 +1036,7 @@ namespace MassPortalInstaller
                 string localBins = FindLocalSourceBinDir(installDir);
                 if (!string.IsNullOrEmpty(localBins))
                 {
-                    Log(T("Yerel V6+ ikilileri kopyalanıyor: ", "Copying local V6+ binaries from: ") + localBins);
+                    Log(T("Yerel V7 ikilileri kopyalanıyor: ", "Copying local V7 binaries from: ") + localBins);
                     string[] binFiles = new[] { "mass_master.exe", "mass_node.exe", "mass-cli.exe", "libssl-3-x64.dll", "libcrypto-3-x64.dll", "sqlite3.dll", "openssl.exe" };
                     foreach (var f in binFiles)
                     {
@@ -907,7 +1047,7 @@ namespace MassPortalInstaller
                             File.Copy(sp, dp, true);
                         }
                     }
-                    string[] webuiCands = new[] { Path.Combine(installDir, "webui"), Path.Combine(localBins, "webui"), Path.Combine(localBins, @"..\..\webui") };
+                    string[] webuiCands = new[] { Path.Combine(localBins, @"..\..\webui"), Path.Combine(localBins, "webui"), Path.Combine(installDir, "webui") };
                     foreach (var wc in webuiCands)
                     {
                         if (File.Exists(Path.Combine(wc, "index.html")))
@@ -922,25 +1062,26 @@ namespace MassPortalInstaller
                 }
             }
 
-            Log(T("GitHub Releases üzerinden hazır Windows paketi indiriliyor...", "Downloading prebuilt Windows package from GitHub Releases..."));
+            Log(T("GitHub Releases üzerinden en son sürüm kontrol ediliyor...", "Checking GitHub Releases for the latest version..."));
+            var relInfo = await ResolveLatestReleaseAsync(true);
+            Log(T("Seçilen en son sürüm: ", "Selected latest release: ") + relInfo.Tag + " (v" + relInfo.Version + ")");
+
             string tmpDir = Path.Combine(Path.GetTempPath(), "mass_inst_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(tmpDir);
             try
             {
-                // Pin strictly to ReleaseTag (EUS-7.0) — never silently downgrade to an older /releases/latest tag (e.g. v6.1.0)
-                string baseUrl = string.Format("https://github.com/{0}/releases/download/{1}", GithubRepo, ReleaseTag);
                 string sumsPath = Path.Combine(tmpDir, "SHA256SUMS.txt");
                 using (var wc = new WebClient())
                 {
-                    wc.Headers.Add("User-Agent", "MASS-Installer/" + TargetVersion);
+                    wc.Headers.Add("User-Agent", "MastOperationMesh-Installer/" + TargetVersion);
                     try
                     {
-                        await wc.DownloadFileTaskAsync(new Uri(baseUrl + "/SHA256SUMS.txt"), sumsPath);
+                        await wc.DownloadFileTaskAsync(new Uri(relInfo.SumsUrl), sumsPath);
                     }
                     catch
                     {
-                        Log(T("[HATA] GitHub Release (" + ReleaseTag + ") bulunamadı. Sürüm henüz yayınlanmadıysa 'Yerel derlemeyi kullan' seçeneğini işaretleyin.",
-                              "[ERROR] GitHub Release (" + ReleaseTag + ") not found. If not published yet, enable 'Use local build'."));
+                        Log(T("[HATA] GitHub Release (" + relInfo.Tag + ") bulunamadı veya indirilemedi. Sürüm henüz derleniyorsa biraz sonra tekrar deneyin veya 'Yerel derlemeyi kullan' seçeneğini işaretleyin.",
+                              "[ERROR] GitHub Release (" + relInfo.Tag + ") could not be reached. If the release is still building, retry shortly or enable 'Use local build'."));
                         return false;
                     }
                     if (!File.Exists(sumsPath) || new FileInfo(sumsPath).Length == 0)
@@ -961,8 +1102,8 @@ namespace MassPortalInstaller
                         return false;
                     }
                     string zipPath = Path.Combine(tmpDir, asset);
-                    Log(T("İndiriliyor: ", "Downloading: ") + asset);
-                    await wc.DownloadFileTaskAsync(new Uri(baseUrl + "/" + asset), zipPath);
+                    Log(T("İndiriliyor: ", "Downloading: ") + asset + " (" + relInfo.Tag + ")");
+                    await wc.DownloadFileTaskAsync(new Uri(relInfo.ZipUrl), zipPath);
 
                     string gotSha = Sha256File(zipPath);
                     if (!string.Equals(gotSha, expSha, StringComparison.OrdinalIgnoreCase))
@@ -995,7 +1136,8 @@ namespace MassPortalInstaller
                             entry.ExtractToFile(dst, true);
                         }
                     }
-                    File.WriteAllText(Path.Combine(installDir, "VERSION"), TargetVersion + "\n", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(installDir, "VERSION"), relInfo.Version + "\n", new UTF8Encoding(false));
+                    File.WriteAllText(Path.Combine(installDir, "RELEASE_TAG"), relInfo.Tag + "\n", new UTF8Encoding(false));
                     return File.Exists(Path.Combine(relDir, "mass_master.exe"));
                 }
             }
@@ -1439,6 +1581,84 @@ namespace MassPortalInstaller
             finally { SetBusy(false); }
         }
 
+        private async Task CheckAndApplyUpdateAsync(string dir)
+        {
+            if (string.IsNullOrEmpty(dir))
+            {
+                Log(T("[HATA] Kurulum klasörü boş.", "[ERROR] Install directory is empty."));
+                return;
+            }
+            SetBusy(true);
+            try
+            {
+                SetProgress(10, T("GitHub Releases üzerinden en son sürüm sorgulanıyor...", "Checking GitHub Releases for latest version..."));
+                var rel = await ResolveLatestReleaseAsync(true);
+                string instVer = File.Exists(Path.Combine(dir, "VERSION")) ? File.ReadAllText(Path.Combine(dir, "VERSION")).Trim() : "0.0.0";
+                string instTag = File.Exists(Path.Combine(dir, "RELEASE_TAG")) ? File.ReadAllText(Path.Combine(dir, "RELEASE_TAG")).Trim() : instVer;
+                int cmp = CompareVersionKeys(ParseVersionKey(rel.Tag), ParseVersionKey(instTag));
+                if (cmp == 0 && !string.Equals(rel.Tag, instTag, StringComparison.OrdinalIgnoreCase)) cmp = 1;
+
+                Log(string.Format("Installed: {0} (v{1}) | Latest GitHub: {2} (v{3})", instTag, instVer, rel.Tag, rel.Version));
+                if (cmp <= 0)
+                {
+                    var ans = MessageBox.Show(
+                        T("Kurulu sürüm zaten güncel (" + instTag + "). Yine de " + rel.Tag + " paketini yeniden indirip dosyaları yenilemek ister misiniz?",
+                          "Your installation is already up to date (" + instTag + "). Re-download and refresh binaries from " + rel.Tag + " anyway?"),
+                        "Mast Operation Mesh",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Information);
+                    if (ans != MessageBoxResult.Yes)
+                    {
+                        SetProgress(100, T("Sistem güncel: " + instTag, "Up to date: " + instTag));
+                        RefreshManageStatus();
+                        return;
+                    }
+                }
+
+                bool wasMasterRunning = Process.GetProcessesByName("mass_master").Length > 0;
+                bool wasNodeRunning = Process.GetProcessesByName("mass_node").Length > 0;
+
+                SetProgress(25, T("Eski servisler durduruluyor...", "Stopping running services..."));
+                await Task.Run(() => StopAllMassProcesses());
+
+                SetProgress(50, T("En son sürüm indiriliyor ve doğrulanıyor (" + rel.Tag + ")...", "Downloading and verifying " + rel.Tag + "..."));
+                bool ok = await InstallBinariesAsync(dir, false);
+                if (!ok)
+                {
+                    SetProgress(0, T("Güncelleme indirilemedi. Logu kontrol edin.", "Update download failed. See log."));
+                    return;
+                }
+
+                if (wasMasterRunning || File.Exists(Path.Combine(dir, "mass_state.db")))
+                {
+                    SetProgress(80, T("Master + WebUI yeniden başlatılıyor...", "Restarting Master + WebUI..."));
+                    string nodeId = SanitizeNodeId(_mNameBox.Text.Trim());
+                    string role = (_mRoleBox.SelectedItem as string) ?? "workstation";
+                    string lanIp = DetectLanIp();
+                    await Task.Run(() => StartMasterAndLocalNode(dir, nodeId, role, lanIp));
+                    bool ok6280 = await ProbePortAsync(6280, 12);
+                    Log(string.Format("[OK] Updated to {0}. WebUI :6280={1}", rel.Tag, ok6280));
+                }
+                else if (wasNodeRunning)
+                {
+                    Log(T("[OK] Node ikilileri " + rel.Tag + " sürümüne güncellendi.", "[OK] Node binaries updated to " + rel.Tag + "."));
+                }
+
+                if (_versionBadgeLbl != null) _versionBadgeLbl.Text = "Latest: " + rel.Tag;
+                SetProgress(100, T("Başarıyla güncellendi: " + rel.Tag, "Successfully updated to: " + rel.Tag));
+                RefreshManageStatus();
+            }
+            catch (Exception ex)
+            {
+                Log("[ERROR] " + ex.Message);
+                SetProgress(0, T("Güncelleme hatası.", "Update error."));
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
         private void RefreshManageStatus()
         {
             if (_mgStatusText == null) return;
@@ -1450,8 +1670,19 @@ namespace MassPortalInstaller
             bool p8445 = IsPortListening(8445);
             string dir = _mgDirBox != null ? _mgDirBox.Text.Trim() : "";
             string ver = File.Exists(Path.Combine(dir, "VERSION")) ? File.ReadAllText(Path.Combine(dir, "VERSION")).Trim() : "N/A";
+            string tag = File.Exists(Path.Combine(dir, "RELEASE_TAG")) ? File.ReadAllText(Path.Combine(dir, "RELEASE_TAG")).Trim() : ("v" + ver);
+            string latestLine = "Checking GitHub...";
+            if (_latestRelease != null && !string.IsNullOrEmpty(_latestRelease.Tag))
+            {
+                int cmp = CompareVersionKeys(ParseVersionKey(_latestRelease.Tag), ParseVersionKey(tag));
+                if (cmp > 0 || (ver == "N/A"))
+                    latestLine = _latestRelease.Tag + "  [UPDATE AVAILABLE]";
+                else
+                    latestLine = _latestRelease.Tag + "  [Up to date]";
+            }
             _mgStatusText.Text =
-                string.Format("Version      : v{0}   |   LAN IP: {1}\n", ver, DetectLanIp()) +
+                string.Format("Installed    : {0} (v{1})   |   LAN IP: {2}\n", tag, ver, DetectLanIp()) +
+                string.Format("Latest GitHub: {0}\n", latestLine) +
                 string.Format("mass_master  : {0}\n", masters.Length > 0 ? "RUNNING (PID " + string.Join(",", masters.Select(p => p.Id.ToString()).ToArray()) + ")" : "STOPPED") +
                 string.Format("mass_node    : {0}\n", nodes.Length > 0 ? "RUNNING (PID " + string.Join(",", nodes.Select(p => p.Id.ToString()).ToArray()) + ")" : "STOPPED") +
                 string.Format("Ports        : :6277 Portal={0}   :6280 WebUI={1}   :8444 mTLS={2}   :8445 Node={3}",

@@ -75,6 +75,7 @@ jobs:
             & powershell -NoProfile -ExecutionPolicy Bypass -File 'installer\windows\build_installer.ps1'
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile MASS-Portal-Installer.exe" }
             Copy-Item 'installer\windows\MASS-Portal-Installer.exe' (Join-Path $outDir 'MASS-Portal-Installer.exe') -Force
+            Copy-Item 'installer\windows\MASS-Portal-Installer.exe' (Join-Path $outDir 'Mast-Operation-Mesh-Installer.exe') -Force
           }
       - uses: actions/upload-artifact@v4
         with:
