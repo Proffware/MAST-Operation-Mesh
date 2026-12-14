@@ -1,5 +1,8 @@
 # Mast Operation Mesh (`v7.0.0-rc1`)
 
+## Heads up: R-C is currently broken
+[!WARNING] Working on a fix right now. New release should drop in ~5 hours (assuming my sanity survives). Don't use it for now. *(14.12.2026, 19:00 UTC+3)*
+
 **Mast Operation Mesh** is a **free, open source (GNU AGPLv3), no license key, no device limit** self-hosted, local-AI-native **Fleet Operations & SI Mesh** platform engineered in C++20 for supervised and policy-governed management of Windows and Linux hosts — with **zero cloud dependency**, **offline device authentication (mTLS)**, and **zero phone-home**.
 
 > **Özet (Türkçe):** Mast Operation Mesh, bulut bağımlılığı olmadan yerel ağdaki veya VPN üzerindeki Windows/Linux makineleri güvenli politika kapısı, çok kiracılı RBAC, mTLS ve yerel LLM destekli **SI Mesh** ile yöneten açık kaynak (GNU AGPLv3) bir operasyon platformudur.
