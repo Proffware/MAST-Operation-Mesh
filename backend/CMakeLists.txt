@@ -109,8 +109,8 @@ endforeach()
 add_library(mass_core STATIC
     src/common/crypto.cpp
     src/common/machine_id.cpp
-    src/common/license.cpp
     src/common/auth.cpp
+    src/common/rmm.cpp
 )
 
 target_include_directories(mass_core
@@ -133,6 +133,7 @@ endif()
 
 add_library(mass_storage STATIC
     src/common/db.cpp
+    src/common/rmm_store.cpp
 )
 
 target_include_directories(mass_storage
@@ -181,6 +182,7 @@ add_executable(mass_node
     src/node/shell_session.cpp
     src/node/remote_desktop.cpp
     src/node/pc_control.cpp
+    src/node/rmm_tools.cpp
     src/node/node_agent.cpp
     src/master/ssa_client.cpp
 )
@@ -209,16 +211,6 @@ target_link_libraries(mass_cli
 )
 mass_apply_compiler_flags(mass_cli)
 
-add_executable(mass_keygen
-    src/cli/keygen_main.cpp
-)
-
-target_link_libraries(mass_keygen
-    PRIVATE
-        mass_core
-)
-mass_apply_compiler_flags(mass_keygen)
-
 if(MASS_BUILD_TESTS)
     enable_testing()
     find_package(GTest QUIET)
@@ -238,15 +230,18 @@ if(MASS_BUILD_TESTS)
     endforeach()
 
     add_executable(mass_tests
-        tests/test_license.cpp
+        tests/test_open_source_no_license.cpp
         tests/test_replay_auth.cpp
         tests/test_device_lock.cpp
         tests/test_v2_features.cpp
         tests/test_pc_control.cpp
         tests/test_security_hardening.cpp
+        tests/test_rmm_v7.cpp
+        tests/test_stage6_0_enrollment.cpp
         src/node/shell_session.cpp
         src/node/remote_desktop.cpp
         src/node/pc_control.cpp
+        src/node/rmm_tools.cpp
         src/master/ssa_client.cpp
         src/master/file_transfer.cpp
     )

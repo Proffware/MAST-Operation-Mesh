@@ -1,4 +1,5 @@
 #include "mass/ssa.hpp"
+#include "mass/rmm.hpp"
 
 #include <algorithm>
 #include <array>
@@ -253,7 +254,11 @@ bool is_known_mass_action(const std::string &action) {
          action.rfind("system.", 0) == 0 || action.rfind("network.", 0) == 0 ||
          action.rfind("desktop.", 0) == 0 || action.rfind("web.", 0) == 0 ||
          action.rfind("data.", 0) == 0 || action.rfind("input.", 0) == 0 ||
-         action.rfind("screen.", 0) == 0;
+         action.rfind("screen.", 0) == 0 || action.rfind("inventory.", 0) == 0 ||
+         action.rfind("monitoring.", 0) == 0 || action.rfind("patch.", 0) == 0 ||
+         action.rfind("software.", 0) == 0 || action.rfind("security.", 0) == 0 ||
+         action.rfind("backup.", 0) == 0 || action.rfind("compliance.", 0) == 0 ||
+         action.rfind("agent.", 0) == 0;
 }
 
 std::string normalize_tool_name(std::string raw) {
@@ -322,7 +327,27 @@ std::string normalize_tool_name(std::string raw) {
       {"input_mouse_move", "input.mouse_move"},
       {"click", "input.click"},
       {"input_click", "input.click"},
-      {"screen_watch", "screen.watch"}};
+      {"screen_watch", "screen.watch"},
+      {"inventory_software", "inventory.software"},
+      {"inventory_hardware", "inventory.hardware"},
+      {"monitoring_event_logs", "monitoring.event_logs"},
+      {"event_logs", "monitoring.event_logs"},
+      {"monitoring_service_control", "monitoring.service_control"},
+      {"service_control", "monitoring.service_control"},
+      {"patch_scan", "patch.scan"},
+      {"patch_install", "patch.install"},
+      {"patch_reboot_schedule", "patch.reboot_schedule"},
+      {"software_install", "software.install"},
+      {"software_uninstall", "software.uninstall"},
+      {"software_upgrade", "software.upgrade"},
+      {"security_av_status", "security.av_status"},
+      {"av_status", "security.av_status"},
+      {"backup_status", "backup.status"},
+      {"network_discover", "network.discover"},
+      {"network_snmp_get", "network.snmp_get"},
+      {"snmp_get", "network.snmp_get"},
+      {"compliance_audit", "compliance.audit"},
+      {"agent_self_update", "agent.self_update"}};
   const std::string low = to_lower_ascii(raw);
   if (auto it = kMap.find(low); it != kMap.end()) {
     return it->second;
@@ -623,21 +648,8 @@ parse_llm_action_blocks(const std::string &llm_answer,
   }
   if (!out.empty()) return out;
 
-  // Fallback 2: bare balanced JSON objects mentioning a known action/function
-  pos = 0;
-  while (pos < clean.size()) {
-    const auto brace = clean.find('{', pos);
-    if (brace == std::string::npos) break;
-    std::size_t obj_end = brace;
-    const std::string frag = extract_balanced_json_fragment(clean, brace, &obj_end);
-    if (frag.empty() || obj_end <= brace) {
-      pos = brace + 1;
-      continue;
-    }
-    pos = obj_end;
-    const auto j = parse_json_lenient(frag);
-    collect_actions_from_json(j, target_node, true, out);
-  }
+  // Fallback 2 removed: bare JSON objects inside LLM prose are no longer scraped as tool calls
+  // to prevent indirect prompt injection from quoted log/file content.
   return out;
 }
 
@@ -665,7 +677,11 @@ nlohmann::json PendingActionRecord::to_json() const {
           {"params", params.is_object() ? params : nlohmann::json::object()},
           {"description", description},
           {"status", status},
-          {"created_at", created_at}};
+          {"created_at", created_at},
+          {"expires_at", expires_at},
+          {"params_hash", params_hash},
+          {"source", source},
+          {"actor", actor}};
 }
 
 std::string format_overthinker_response(const std::string &thinking_field,
@@ -1283,19 +1299,7 @@ std::vector<std::string> get_custom_ai_endpoints() {
 }
 
 bool is_read_only_action(const std::string &action) {
-  static const std::array<const char *, 19> kReadOnly = {
-      "files.list",         "files.read",      "files.search",
-      "files.tail",         "files.stat",      "files.hash",
-      "files.roots",        "system.info",     "system.top",
-      "system.services",    "system.env",      "network.status",
-      "network.connections","network.ping",    "network.http_check",
-      "process.list",       "windows.list",    "desktop.monitors",
-      "clipboard.get"
-  };
-  for (const char *ro : kReadOnly) {
-    if (action == ro) return true;
-  }
-  return false;
+  return mass::rmm::is_tool_read_only(action);
 }
 
 std::vector<LocalModelInfo> discover_local_models() {
@@ -1820,6 +1824,86 @@ nlohmann::json build_ollama_tools_schema() {
        {"duration_sec", {{"type", "integer"}, {"description", "Seconds 1..60 (default 8)"}}},
        {"interval_ms", {{"type", "integer"}, {"description", "Interval ms (default 1000)"}}},
        {"monitor", {{"type", "integer"}}}}));
+  tools.push_back(make_tool(
+      "inventory_software",
+      "List installed software packages on the target node (Windows Registry or Linux dpkg/rpm).",
+      {{"target_node_id", target_prop},
+       {"filter", {{"type", "string"}, {"description", "Optional substring filter"}}},
+       {"limit", {{"type", "integer"}, {"description", "Max entries (default 150)"}}}}));
+  tools.push_back(make_tool(
+      "inventory_hardware",
+      "Collect hardware model, BIOS, serial, CPU, disks, and SMART health status.",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "monitoring_event_logs",
+      "Read recent critical, error, and warning OS event log entries.",
+      {{"target_node_id", target_prop},
+       {"log", {{"type", "string"}, {"description", "Windows log name (System, Application)"}}},
+       {"limit", {{"type", "integer"}, {"description", "Max entries (default 25)"}}}}));
+  tools.push_back(make_tool(
+      "monitoring_service_control",
+      "Check status or start/stop/restart an OS service (status is read-only; start/stop/restart mutate state).",
+      {{"target_node_id", target_prop},
+       {"service", {{"type", "string"}, {"description", "Service name"}}},
+       {"operation", {{"type", "string"}, {"enum", {"status", "start", "stop", "restart"}}}}},
+      {"service"}));
+  tools.push_back(make_tool(
+      "patch_scan",
+      "Scan target node for missing OS and security patches (Windows Update or Linux apt/dnf).",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "patch_install",
+      "Install pending OS patches on target node (requires approval in Hybrid mode).",
+      {{"target_node_id", target_prop},
+       {"critical_only", {{"type", "boolean"}, {"description", "Install only Critical/Important updates"}}}}));
+  tools.push_back(make_tool(
+      "patch_reboot_schedule",
+      "Schedule or cancel a controlled host reboot after patching.",
+      {{"target_node_id", target_prop},
+       {"mode", {{"type", "string"}, {"enum", {"schedule", "cancel"}}}},
+       {"delay_sec", {{"type", "integer"}, {"description", "Reboot delay seconds (default 60)"}}}}));
+  tools.push_back(make_tool(
+      "software_install",
+      "Install software package via winget/choco (Windows) or apt (Linux).",
+      {{"target_node_id", target_prop},
+       {"package", {{"type", "string"}, {"description", "Exact package ID (e.g. Mozilla.Firefox, htop)"}}},
+       {"manager", {{"type", "string"}, {"description", "auto | winget | choco | apt"}}}},
+      {"package"}));
+  tools.push_back(make_tool(
+      "software_upgrade",
+      "Upgrade one or all software packages via winget/choco/apt.",
+      {{"target_node_id", target_prop},
+       {"package", {{"type", "string"}, {"description", "Package ID (empty for all)"}}}}));
+  tools.push_back(make_tool(
+      "software_uninstall",
+      "Uninstall software package via winget/choco/apt (destructive; requires approval).",
+      {{"target_node_id", target_prop},
+       {"package", {{"type", "string"}, {"description", "Exact package ID"}}}},
+      {"package"}));
+  tools.push_back(make_tool(
+      "security_av_status",
+      "Inspect antivirus/EDR (Defender, SecurityCenter2, ClamAV) and firewall posture.",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "backup_status",
+      "Inspect Volume Shadow Copies / backups and disk encryption (BitLocker / LUKS).",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "network_discover",
+      "Discover active LAN devices (IP and MAC) reachable from the target node.",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "network_snmp_get",
+      "Query a router, switch, or printer OID using native SNMP v2c UDP.",
+      {{"target_node_id", target_prop},
+       {"host", {{"type", "string"}, {"description", "Target IPv4 address"}}},
+       {"community", {{"type", "string"}, {"description", "SNMP community (default public)"}}},
+       {"oid", {{"type", "string"}, {"description", "OID (default 1.3.6.1.2.1.1.1.0 sysDescr)"}}}},
+      {"host"}));
+  tools.push_back(make_tool(
+      "compliance_audit",
+      "Run automated KVKK, ISO 27001, and SOC 2 compliance audit on target node.",
+      {{"target_node_id", target_prop}}));
 
   return tools;
 }
@@ -1856,7 +1940,8 @@ SsaQueryResponse stream_local_model(
       "5. If `[Tool Observation]` results are provided from an earlier step, inspect them carefully: "
       "only invoke another tool if another step is genuinely required; otherwise synthesize a clear, detailed, accurate answer grounded in the observed data.\n"
       "6. If native tool calling is unavailable in this runtime, emit `<mass_action>{\"target_node_id\":\"<actual node_id>\",\"action\":\"<tool.name>\",\"params\":{...},\"description\":\"...\"}</mass_action>`.\n"
-      "7. For general greetings, memory recall, or pure telemetry questions where no system action is needed, reply concisely without calling tools.\n\n"
+      "7. For general greetings, memory recall, or pure telemetry questions where no system action is needed, reply concisely without calling tools.\n"
+      "8. NEVER use emojis or pictographs (such as checkmarks, warning icons, colored dots, or rockets) in your responses; write clean plain text and Markdown only.\n\n"
       "Live node telemetry:\n" +
       telemetry_context_json;
 
@@ -2085,7 +2170,8 @@ SsaQueryResponse stream_local_model_at(
       "3. PREFER rich native tools (`files_search`, `files_list`, `files_read`, `files_edit`, `files_write`, `system_info`, `process_list`, `network_connections`, `windows_list`) over raw shell commands when applicable.\n"
       "4. NEVER claim you executed a command or changed state without actually invoking the tool.\n"
       "5. If `[Tool Observation]` results are provided from an earlier step, inspect them carefully: invoke another tool only if strictly required; otherwise give a concise accurate answer.\n"
-      "6. If native tool calling is unavailable, emit `<mass_action>{\"target_node_id\":\"<actual node_id>\",\"action\":\"<tool.name>\",\"params\":{...},\"description\":\"...\"}</mass_action>`.\n\n"
+      "6. If native tool calling is unavailable, emit `<mass_action>{\"target_node_id\":\"<actual node_id>\",\"action\":\"<tool.name>\",\"params\":{...},\"description\":\"...\"}</mass_action>`.\n"
+      "7. NEVER use emojis or pictographs in your responses; write clean plain text and Markdown only.\n\n"
       "Live node telemetry:\n" +
       telemetry_context_json;
 
@@ -2211,6 +2297,7 @@ SsaQueryResponse stream_local_model_at(
     bool sent_ok = false;
     if (parsed.is_https) {
       httplib::SSLClient cli(parsed.host, parsed.port);
+      cli.enable_server_certificate_verification(true);
       cli.set_connection_timeout(10, 0);
       cli.set_read_timeout(effective_timeout, 0);
       cli.set_write_timeout(effective_timeout, 0);

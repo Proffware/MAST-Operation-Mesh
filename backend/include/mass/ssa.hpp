@@ -64,6 +64,10 @@ struct PendingActionRecord {
     std::string description;
     std::string status = "pending"; // "pending" | "approved" | "rejected"
     std::int64_t created_at = 0;
+    std::int64_t expires_at = 0;
+    std::string params_hash;
+    std::string source = "chat";
+    std::string actor = "unknown";
     std::string model_id;
     std::string original_query;
 

@@ -38,8 +38,8 @@ namespace MassPortalInstaller
 
     public class MainWindow : Window
     {
-        private const string TargetVersion = "6.1.0";
-        private const string ReleaseTag = "EUS-6.1";
+        private const string TargetVersion = "7.0.0";
+        private const string ReleaseTag = "EUS-7.0";
         private const string GithubRepo = "Proffware/MASS-PORTAL";
 
         // Warm Obsidian & Cream palette (matches Master WebUI)
@@ -91,7 +91,7 @@ namespace MassPortalInstaller
 
         public MainWindow()
         {
-            Title = "MASS Portal V" + TargetVersion + " — Setup & Fleet Manager";
+            Title = "Mast Operation Mesh V" + TargetVersion + " — Setup & Fleet Manager";
             Width = 840;
             Height = 710;
             MinWidth = 760;
@@ -420,7 +420,7 @@ namespace MassPortalInstaller
 
             var chkStack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
             _mAutoStartChk = new CheckBox { IsChecked = true, Foreground = Text2Brush, FontSize = 12.5, Margin = new Thickness(0, 0, 22, 0) };
-            _mPreferLocalChk = new CheckBox { IsChecked = true, Foreground = Text2Brush, FontSize = 12.5 };
+            _mPreferLocalChk = new CheckBox { IsChecked = false, Foreground = Text2Brush, FontSize = 12.5 };
             chkStack.Children.Add(_mAutoStartChk);
             chkStack.Children.Add(_mPreferLocalChk);
             Grid.SetRow(chkStack, 3);
@@ -714,24 +714,10 @@ namespace MassPortalInstaller
 
         private static string DetectDefaultInstallDir()
         {
-            string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-            string[] candidates = new[]
-            {
-                @"C:\MASS-Portal\backend",
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @"OneDrive\Masaüstü\MASSPORTAL\backend"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), @"MASSPORTAL\backend"),
-                Path.Combine(exeDir, "backend"),
-                exeDir
-            };
-            foreach (var c in candidates)
-            {
-                if (Directory.Exists(c) &&
-                    (File.Exists(Path.Combine(c, "CMakeLists.txt")) || File.Exists(Path.Combine(c, @"build\Release\mass_master.exe"))))
-                {
-                    return c;
-                }
-            }
-            return @"C:\MASS-Portal\backend";
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "MASS-Portal",
+                "backend");
         }
 
         private void BrowseFolder(TextBox target)
@@ -739,11 +725,11 @@ namespace MassPortalInstaller
             try
             {
                 var psi = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -STA -Command \"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.SelectedPath = '" +
-                    target.Text.Replace("'", "''") + "'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }\"")
+                    "-NoProfile -STA -Command \"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.SelectedPath = $env:MASS_BROWSE_INIT; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }\"")
                 {
                     UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
                 };
+                psi.EnvironmentVariables["MASS_BROWSE_INIT"] = target.Text ?? "";
                 using (var p = Process.Start(psi))
                 {
                     string outPath = p.StandardOutput.ReadToEnd().Trim();
@@ -758,7 +744,7 @@ namespace MassPortalInstaller
         {
             host = ""; port = 6277; token = ""; caSha = "";
             if (string.IsNullOrWhiteSpace(raw)) return false;
-            var m = Regex.Match(raw.Trim().Trim('"', '\''), @"^mass-join://([^:/\s]+)(?::(\d+))?/([A-Za-z0-9_-]+)(?:/([0-9a-fA-F:]+))?$");
+            var m = Regex.Match(raw.Trim().Trim('"', '\''), @"^mass-join://([A-Za-z0-9.\-\[\]:]+)(?::(\d+))?/([A-Za-z0-9_-]+)(?:/([0-9a-fA-F:]+))?$");
             if (!m.Success) return false;
             host = m.Groups[1].Value;
             if (m.Groups[2].Success) int.TryParse(m.Groups[2].Value, out port);
@@ -911,7 +897,7 @@ namespace MassPortalInstaller
                 if (!string.IsNullOrEmpty(localBins))
                 {
                     Log(T("Yerel V6+ ikilileri kopyalanıyor: ", "Copying local V6+ binaries from: ") + localBins);
-                    string[] binFiles = new[] { "mass_master.exe", "mass_node.exe", "mass-cli.exe", "mass_keygen.exe", "libssl-3-x64.dll", "libcrypto-3-x64.dll", "sqlite3.dll", "openssl.exe" };
+                    string[] binFiles = new[] { "mass_master.exe", "mass_node.exe", "mass-cli.exe", "libssl-3-x64.dll", "libcrypto-3-x64.dll", "sqlite3.dll", "openssl.exe" };
                     foreach (var f in binFiles)
                     {
                         string sp = Path.Combine(localBins, f);
@@ -941,28 +927,25 @@ namespace MassPortalInstaller
             Directory.CreateDirectory(tmpDir);
             try
             {
-                string[] bases = new[]
-                {
-                    string.Format("https://github.com/{0}/releases/download/{1}", GithubRepo, ReleaseTag),
-                    string.Format("https://github.com/{0}/releases/latest/download", GithubRepo)
-                };
-                string baseUrl = null;
+                // Pin strictly to ReleaseTag (EUS-7.0) — never silently downgrade to an older /releases/latest tag (e.g. v6.1.0)
+                string baseUrl = string.Format("https://github.com/{0}/releases/download/{1}", GithubRepo, ReleaseTag);
                 string sumsPath = Path.Combine(tmpDir, "SHA256SUMS.txt");
                 using (var wc = new WebClient())
                 {
                     wc.Headers.Add("User-Agent", "MASS-Installer/" + TargetVersion);
-                    foreach (var b in bases)
+                    try
                     {
-                        try
-                        {
-                            await wc.DownloadFileTaskAsync(new Uri(b + "/SHA256SUMS.txt"), sumsPath);
-                            if (File.Exists(sumsPath) && new FileInfo(sumsPath).Length > 0) { baseUrl = b; break; }
-                        }
-                        catch { }
+                        await wc.DownloadFileTaskAsync(new Uri(baseUrl + "/SHA256SUMS.txt"), sumsPath);
                     }
-                    if (baseUrl == null)
+                    catch
                     {
-                        Log(T("[HATA] GitHub Release bulunamadı.", "[ERROR] Could not reach GitHub Releases."));
+                        Log(T("[HATA] GitHub Release (" + ReleaseTag + ") bulunamadı. Sürüm henüz yayınlanmadıysa 'Yerel derlemeyi kullan' seçeneğini işaretleyin.",
+                              "[ERROR] GitHub Release (" + ReleaseTag + ") not found. If not published yet, enable 'Use local build'."));
+                        return false;
+                    }
+                    if (!File.Exists(sumsPath) || new FileInfo(sumsPath).Length == 0)
+                    {
+                        Log(T("[HATA] SHA256SUMS.txt boş veya indirilemedi.", "[ERROR] SHA256SUMS.txt is empty or unreachable."));
                         return false;
                     }
                     string asset = "mass-backend-windows-x64.zip";
@@ -991,8 +974,8 @@ namespace MassPortalInstaller
 
                     var skipExact = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     {
-                        "license.mass", "mass_state.db", "mass_state.db-wal", "mass_state.db-shm",
-                        "vendor_priv.pem", "vendor_pub.pem", "webui_token.txt",
+                        "mass_state.db", "mass_state.db-wal", "mass_state.db-shm",
+                        "webui_token.txt",
                         ".mass_win_config.cmd", ".mass_win_node_config.cmd"
                     };
                     string fullRoot = Path.GetFullPath(installDir).TrimEnd('\\') + "\\";
@@ -1093,7 +1076,7 @@ namespace MassPortalInstaller
                     RunProc(ossl, string.Format("ecparam -name prime256v1 -genkey -noout -out {0}", key), installDir, env);
                 }
                 RunProc(ossl, string.Format("req -new -key {0} -out {1} -subj \"/CN={2}\"", key, csr, cn), installDir, env);
-                RunProc(ossl, string.Format("x509 -req -in {0} -CA certs/ca.crt -CAkey certs/ca.key -CAcreateserial -out {1} -days 825 -extfile certs/leaf_ext.cnf -extensions v3_leaf", csr, crt), installDir, env);
+                RunProc(ossl, string.Format("x509 -req -in {0} -CA certs/ca.crt -CAkey certs/ca.key -CAcreateserial -out {1} -days 90 -extfile certs/leaf_ext.cnf -extensions v3_leaf", csr, crt), installDir, env);
             };
 
             bool needMaster = !File.Exists(masterCrt) || !File.Exists(masterKey);
@@ -1127,29 +1110,15 @@ namespace MassPortalInstaller
             return File.Exists(masterCrt) && File.Exists(nodeCrt);
         }
 
-        private void EnsureLicense(string installDir)
-        {
-            string licPath = Path.Combine(installDir, "license.mass");
-            if (File.Exists(licPath)) return;
-            string kg = Path.Combine(installDir, @"build\Release\mass_keygen.exe");
-            if (!File.Exists(kg)) return;
-            Log(T("Yerel makine bağlama dosyası oluşturuluyor...", "Creating local machine-binding file..."));
-            if (!File.Exists(Path.Combine(installDir, "vendor_priv.pem")) || !File.Exists(Path.Combine(installDir, "vendor_pub.pem")))
-            {
-                RunProc(kg, "gen-keys vendor_priv.pem vendor_pub.pem", installDir, null);
-            }
-            RunProc(kg, "sign --priv vendor_priv.pem --machine-id self --max-nodes 16 --expires 2030-12-31T23:59:59Z --out license.mass", installDir, null);
-        }
-
         private void ConfigureFirewall(bool isMaster)
         {
             if (isMaster)
             {
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Portal 6277\" dir=in action=allow protocol=TCP localport=6277 profile=any", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Discovery UDP 6277\" dir=in action=allow protocol=UDP localport=6277 profile=any", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Master mTLS 8444\" dir=in action=allow protocol=TCP localport=8444 profile=any", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Portal 6277\" dir=in action=allow protocol=TCP localport=6277 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Discovery UDP 6277\" dir=in action=allow protocol=UDP localport=6277 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Master mTLS 8444\" dir=in action=allow protocol=TCP localport=8444 profile=private,domain", null, null);
             }
-            RunProc("netsh", "advfirewall firewall add rule name=\"MASS Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=any", null, null);
+            RunProc("netsh", "advfirewall firewall add rule name=\"MASS Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=private,domain", null, null);
         }
 
         private void StartMasterAndLocalNode(string installDir, string nodeId, string role, string lanIp)
@@ -1157,15 +1126,33 @@ namespace MassPortalInstaller
             Directory.CreateDirectory(Path.Combine(installDir, "logs"));
             string masterExe = Path.Combine(installDir, @"build\Release\mass_master.exe");
             string nodeExe = Path.Combine(installDir, @"build\Release\mass_node.exe");
-            string pubArg = File.Exists(Path.Combine(installDir, "vendor_pub.pem")) ? " --pubkey vendor_pub.pem" : "";
 
+            // Harden install directory ACLs (SYSTEM + Administrators only) before starting elevated services
+            RunProc("icacls", string.Format("\"{0}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\"", installDir), null, null);
+
+            // Free, open source (GNU AGPLv3), no license key, no device limit; device auth uses offline mTLS certs.
             var mPsi = new ProcessStartInfo(masterExe,
-                string.Format("--db mass_state.db --cert certs\\master.crt --key certs\\master.key --ca certs\\ca.crt --license license.mass{0} --webui-dir webui --enable-discovery --log-file logs\\master.log", pubArg))
+                "--db mass_state.db --cert certs\\master.crt --key certs\\master.key --ca certs\\ca.crt --webui-dir webui --enable-discovery --log-file logs\\master.log")
             {
                 WorkingDirectory = installDir, UseShellExecute = false, CreateNoWindow = true
             };
-            Process.Start(mPsi);
+            var mProc = Process.Start(mPsi);
             System.Threading.Thread.Sleep(1500);
+            if (mProc != null && mProc.HasExited)
+            {
+                Log(T("[HATA] mass_master.exe beklenmedik şekilde kapandı (kod=" + mProc.ExitCode + "). logs\\master.log inceleniyor...",
+                      "[ERROR] mass_master.exe exited unexpectedly (code=" + mProc.ExitCode + "). Checking logs\\master.log..."));
+                try
+                {
+                    string mlog = Path.Combine(installDir, @"logs\master.log");
+                    if (File.Exists(mlog))
+                    {
+                        foreach (var l in File.ReadAllLines(mlog).Reverse().Take(5).Reverse())
+                            Log("  [master.log] " + l);
+                    }
+                }
+                catch { }
+            }
 
             var nPsi = new ProcessStartInfo(nodeExe,
                 string.Format("--require-cmd-sig --node-id \"{0}\" --role \"{1}\" --master-host 127.0.0.1 --master-port 8444 --port 8445 --ip \"{2}\" --cert certs\\node.crt --key certs\\node.key --ca certs\\ca.crt --log-file logs\\node.log", nodeId, role, lanIp))
@@ -1235,7 +1222,7 @@ namespace MassPortalInstaller
                 SetProgress(70, T("Güvenlik duvarı ve yapılandırma ayarlanıyor...", "Configuring firewall & machine binding..."));
                 await Task.Run(() =>
                 {
-                    EnsureLicense(dir);
+                    Log(T("Özgür, açık kaynak (GNU AGPLv3) — lisans anahtarı yok, cihaz sınırı yok.", "Free, open source (GNU AGPLv3) — no license key, no device limit."));
                     ConfigureFirewall(true);
                     if (autoStart)
                     {

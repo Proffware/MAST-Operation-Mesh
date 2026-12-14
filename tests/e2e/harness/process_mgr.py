@@ -252,55 +252,8 @@ class MassCluster:
             return f"<failed to read log: {exc}>"
 
     def _generate_license(self) -> None:
-        keygen = self._exe("mass_keygen")
-        env = self._child_env()
-
-        res_keys = subprocess.run(
-            [str(keygen), "gen-keys", str(self.vendor_priv_path), str(self.vendor_pub_path)],
-            cwd=str(self.temp_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=20,
-            check=False,
-        )
-        if res_keys.returncode != 0:
-            raise RuntimeError(
-                f"mass_keygen gen-keys failed (rc={res_keys.returncode}): "
-                f"{res_keys.stdout}\n{res_keys.stderr}"
-            )
-
-        res_sign = subprocess.run(
-            [
-                str(keygen),
-                "sign",
-                "--priv",
-                str(self.vendor_priv_path),
-                "--machine-id",
-                "self",
-                "--max-nodes",
-                str(self.config.max_nodes),
-                "--expires",
-                "2035-12-31T23:59:59Z",
-                "--out",
-                str(self.license_path),
-            ],
-            cwd=str(self.temp_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=20,
-            check=False,
-        )
-        if res_sign.returncode != 0:
-            raise RuntimeError(
-                f"mass_keygen sign failed (rc={res_sign.returncode}): "
-                f"{res_sign.stdout}\n{res_sign.stderr}"
-            )
+        # Deprecated no-op: Mast Operation Mesh is free & open source with no license key or device limit.
+        return
 
     def _wait_for_master_ready(self) -> None:
         assert self.portal_port is not None and self.node_mtls_port is not None
@@ -376,8 +329,6 @@ class MassCluster:
             else:
                 self.node_url = None
 
-            self._generate_license()
-
             master_exe = self._exe("mass_master")
             self._master_log_fh = open(self.master_log_path, "w", encoding="utf-8", errors="replace")
             master_cmd = [
@@ -388,10 +339,6 @@ class MassCluster:
                 str(self.node_mtls_port),
                 "--db",
                 str(self.db_path),
-                "--license",
-                str(self.license_path),
-                "--pubkey",
-                str(self.vendor_pub_path),
                 "--cert",
                 str(self.pki.master_cert),
                 "--key",

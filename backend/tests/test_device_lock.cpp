@@ -40,10 +40,13 @@ TEST(DeviceLockTest, NodeDeduplicationByIpAndHostname) {
         mass::storage::NodeRecord n1_restarted{"node-b", "srv-01", "192.168.1.50", "server", "online", "pk2", ""};
 
         EXPECT_EQ(db.register_or_update_node(n1, 1), mass::storage::NodeRegisterResult::Registered);
-        // Same IP + hostname after restart should UPSERT rather than duplicate or fail max_nodes=1
-        EXPECT_EQ(db.register_or_update_node(n1_restarted, 1), mass::storage::NodeRegisterResult::Updated);
-        EXPECT_EQ(db.list_nodes().size(), 1u);
-        EXPECT_EQ(db.list_nodes().front().node_id, "node-b");
+        // A different node_id reporting the same IP+hostname must NOT delete the existing node
+        EXPECT_EQ(db.register_or_update_node(n1_restarted, 1), mass::storage::NodeRegisterResult::Registered);
+        EXPECT_EQ(db.list_nodes().size(), 2u);
+        // Same node_id updates in place
+        n1.status = "active";
+        EXPECT_EQ(db.register_or_update_node(n1, 1), mass::storage::NodeRegisterResult::Updated);
+        EXPECT_EQ(db.list_nodes().size(), 2u);
     }
 
     std::filesystem::remove(temp_db);

@@ -36,22 +36,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object PortalPalette {
-    val Background      = Color(0xFF0E1013)
-    val SurfaceCard     = Color(0xFF15181D)
-    val SurfaceElevated = Color(0xFF1C2027)
-    val Hairline        = Color(0xFF262B34)
-    val TextPrimary     = Color(0xFFE4E7EC)
-    val TextSecondary   = Color(0xFF8B93A1)
-    val Accent          = Color(0xFF6BA3F7)
-    val AccentSoft      = Color(0xFF1A2536)
-    val StatusOnline    = Color(0xFF34C77B)
-    val StatusDegraded  = Color(0xFFE5A43B)
-    val StatusOffline   = Color(0xFFE05A5A)
+    // Mast Operation Mesh V7 — Warm Obsidian & Cream palette
+    val Background      = Color(0xFF0B0A08)
+    val SurfaceCard     = Color(0xFF131210)
+    val SurfaceElevated = Color(0xFF1B1916)
+    val Hairline        = Color(0xFF2E2B25)
+    val TextPrimary     = Color(0xFFF3EBDA)
+    val TextSecondary   = Color(0xFF9A9282)
+    val Accent          = Color(0xFFF3EBDA)
+    val AccentSoft      = Color(0xFF1B1916)
+    val StatusOnline    = Color(0xFFF3EBDA)
+    val StatusDegraded  = Color(0xFFE0A83A)
+    val StatusOffline   = Color(0xFFE5533D)
 }
 
 val PortalDarkColorScheme = darkColorScheme(
     primary = PortalPalette.Accent,
-    onPrimary = Color(0xFF0A111C),
+    onPrimary = Color(0xFF0B0A08),
     primaryContainer = PortalPalette.AccentSoft,
     onPrimaryContainer = PortalPalette.TextPrimary,
     secondary = PortalPalette.TextSecondary,
@@ -67,7 +68,7 @@ val PortalDarkColorScheme = darkColorScheme(
     outline = PortalPalette.Hairline,
     outlineVariant = PortalPalette.Hairline,
     error = PortalPalette.StatusOffline,
-    onError = Color.White
+    onError = Color(0xFF0B0A08)
 )
 
 object PortalTypography {

@@ -27,6 +27,8 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 #include <span>
 #include <thread>
 #include <vector>
@@ -58,12 +60,29 @@ std::unique_ptr<httplib::SSLClient> make_mtls_client(
     const std::string& url,
     const std::string& ca_cert_path,
     const std::string& client_cert_path,
-    const std::string& client_key_path) {
+    const std::string& client_key_path,
+    const std::string& expected_node_cn = "") {
     const auto [host, port] = parse_host_port(url, 8445);
     auto cli = std::make_unique<httplib::SSLClient>(host, port, client_cert_path, client_key_path);
     cli->set_ca_cert_path(ca_cert_path);
     cli->enable_server_certificate_verification(true);
     cli->enable_server_hostname_verification(false);
+    cli->set_server_certificate_verifier([expected_node_cn](SSL* ssl) -> bool {
+        if (!ssl) return false;
+        if (SSL_get_verify_result(ssl) != X509_V_OK) return false;
+        X509* raw_cert = SSL_get1_peer_certificate(ssl);
+        if (!raw_cert) return false;
+        std::unique_ptr<X509, decltype(&X509_free)> cert(raw_cert, &X509_free);
+        if (X509_cmp_current_time(X509_get0_notBefore(cert.get())) > 0 ||
+            X509_cmp_current_time(X509_get0_notAfter(cert.get())) < 0) {
+            return false;
+        }
+        if (!expected_node_cn.empty()) {
+            const std::string peer_cn = crypto::extract_peer_cert_cn(ssl);
+            if (peer_cn.empty() || peer_cn != expected_node_cn) return false;
+        }
+        return true;
+    });
     return cli;
 }
 
@@ -83,7 +102,7 @@ FileTransferResult execute_legacy_file_transfer(
     FileTransferResult result;
     result.transfer_id = transfer_id;
 
-    auto src_cli = make_mtls_client(src_url, ca_cert_path, client_cert_path, client_key_path);
+    auto src_cli = make_mtls_client(src_url, ca_cert_path, client_cert_path, client_key_path, req.source_node_id);
     src_cli->set_read_timeout(60, 0);
 
     nlohmann::json pull_req = {{"path", req.source_path}};
@@ -120,7 +139,7 @@ FileTransferResult execute_legacy_file_transfer(
         return result;
     }
 
-    auto dst_cli = make_mtls_client(dst_url, ca_cert_path, client_cert_path, client_key_path);
+    auto dst_cli = make_mtls_client(dst_url, ca_cert_path, client_cert_path, client_key_path, req.target_node_id);
     dst_cli->set_read_timeout(60, 0);
 
     nlohmann::json push_req = {
@@ -553,12 +572,12 @@ FileTransferResult execute_node_file_transfer(
     const std::string src_b64 = b64_encode_utf8(req.source_path);
     const std::string dst_b64 = b64_encode_utf8(req.target_path);
 
-    auto src_cli = make_mtls_client(src_url, ca_cert_path, client_cert_path, client_key_path);
+    auto src_cli = make_mtls_client(src_url, ca_cert_path, client_cert_path, client_key_path, req.source_node_id);
     src_cli->set_connection_timeout(5, 0);
     src_cli->set_read_timeout(120, 0);
     src_cli->set_keep_alive(true);
 
-    auto dst_cli = make_mtls_client(dst_url, ca_cert_path, client_cert_path, client_key_path);
+    auto dst_cli = make_mtls_client(dst_url, ca_cert_path, client_cert_path, client_key_path, req.target_node_id);
     dst_cli->set_connection_timeout(5, 0);
     dst_cli->set_read_timeout(120, 0);
     dst_cli->set_write_timeout(120, 0);
@@ -604,6 +623,11 @@ FileTransferResult execute_node_file_transfer(
                 total_bytes = std::stoull(pull_res->get_header_value("X-MASS-File-Size"));
             } catch (...) {
                 total_bytes = static_cast<uint64_t>(pull_res->body.size());
+            }
+            constexpr uint64_t kMaxTransferBytes = 512ULL * 1024ULL * 1024ULL; // 512 MB cap
+            if (total_bytes > kMaxTransferBytes) {
+                result.error = "Source file exceeds maximum allowed transfer size (512 MB)";
+                return result;
             }
         }
 

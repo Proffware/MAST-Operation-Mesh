@@ -3,7 +3,8 @@
 #include "mass/auth.hpp"
 #include "mass/crypto.hpp"
 #include "mass/db.hpp"
-#include "mass/license.hpp"
+#include "mass/rmm.hpp"
+#include "mass/rmm_store.hpp"
 #include "mass/ssa.hpp"
 
 #include <array>
@@ -26,8 +27,6 @@ struct MasterConfig {
   int node_mtls_port = 8444;     // Node Daemon mTLS (TLS 1.3)
   bool enable_discovery = false; // Opt-in UDP LAN discovery on portal_port
   std::string db_path = "mass_state.db";
-  std::string license_path = "license.mass";
-  std::string vendor_pubkey_path;
   std::string server_cert_path = "certs/master.crt";
   std::string server_key_path = "certs/master.key";
   std::string ca_cert_path = "certs/ca.crt";
@@ -176,7 +175,7 @@ void run_opt_in_lan_discovery(int udp_port, int portal_port,
 class MasterServer {
 public:
   MasterServer(MasterConfig config, storage::Database &db,
-               licensing::LicensePayload license, std::string machine_id);
+               std::string machine_id);
   ~MasterServer();
 
   int run();
@@ -184,7 +183,7 @@ public:
 private:
   MasterConfig config_;
   storage::Database &db_;
-  licensing::LicensePayload license_;
+  storage::RmmStore rmm_store_;
   std::string machine_id_;
   auth::NonceStore nonce_store_;
   auth::NonceStore ide_nonce_store_;

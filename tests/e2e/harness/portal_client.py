@@ -333,8 +333,20 @@ class MassPortalClient:
                 )
                 e2e_headers["X-MASS-E2E-Client-Pub"] = base64.b64encode(spki_der).decode("ascii")
 
+        full_target = self._full_path(path)
+        sig_target = full_target
+        if extra_headers and ("X-MASS-Node-Id" in extra_headers or "X-MASS-Path-B64" in extra_headers):
+            sig_target = (
+                f"{full_target}\n"
+                f"{extra_headers.get('X-MASS-Node-Id', '')}|"
+                f"{extra_headers.get('X-MASS-Path-B64', '')}|"
+                f"{extra_headers.get('X-MASS-Offset', '')}|"
+                f"{extra_headers.get('X-MASS-Truncate', '')}|"
+                f"{extra_headers.get('X-MASS-Finalize', '')}|"
+                f"{extra_headers.get('X-MASS-Expected-SHA256', '')}"
+            )
         effective_sig = (
-            self.sign_canonical(method, signed_path, effective_nonce, wire_bytes)
+            self.sign_canonical(method, sig_target, effective_nonce, wire_bytes)
             if signature is None
             else signature
         )

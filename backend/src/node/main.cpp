@@ -1,8 +1,10 @@
 #include "mass/pc_control.hpp"
+#include "mass/rmm_tools.hpp"
 #include "mass/rotating_log.hpp"
 #include "mass/shell_session.hpp"
 
 #include <cstddef>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -33,7 +35,7 @@ struct NodeConfig {
     bool require_cmd_sig = true;
     std::string pinned_phone_pubkey_path;
     std::string pinned_ide_pubkey_path;
-    std::vector<std::string> allowed_controller_cns = {"mass-master", "mass-e2e-client"};
+    std::vector<std::string> allowed_controller_cns = {"mass-master"};
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
     std::vector<std::string> ai_endpoints;
@@ -89,7 +91,52 @@ int main(int argc, char* argv[]) {
 
     mass::node::NodeConfig cfg;
     std::string enroll_uri;
+    std::string update_pubkey_path;
     bool enroll_only = false;
+
+    // Parse environment variables BEFORE CLI flags so explicit CLI flags always take precedence
+#ifdef _WIN32
+    {
+        char* env_cs = nullptr;
+        std::size_t env_len = 0;
+        if (_dupenv_s(&env_cs, &env_len, "MASS_REQUIRE_CMD_SIG") == 0 && env_cs != nullptr) {
+            const std::unique_ptr<char, decltype(&std::free)> guard(env_cs, &std::free);
+            if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
+            else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
+        }
+        char* env_ai = nullptr;
+        std::size_t ai_len = 0;
+        if (_dupenv_s(&env_ai, &ai_len, "MASS_AI_ENDPOINTS") == 0 && env_ai != nullptr) {
+            const std::unique_ptr<char, decltype(&std::free)> guard(env_ai, &std::free);
+            std::string cur;
+            for (char ch : std::string(env_ai)) {
+                if (ch == ';' || ch == ',') {
+                    if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+        }
+    }
+#else
+    if (const char* env_cs = std::getenv("MASS_REQUIRE_CMD_SIG")) {
+        if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
+        else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
+    }
+    if (const char* env_ai = std::getenv("MASS_AI_ENDPOINTS")) {
+        std::string cur;
+        for (char ch : std::string(env_ai)) {
+            if (ch == ';' || ch == ',') {
+                if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+    }
+#endif
+
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto next = [&]() -> std::string {
@@ -101,6 +148,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--enroll-only") enroll_only = true;
         else if (arg == "--master-host") cfg.master_host = next();
         else if (arg == "--master-port") cfg.master_mtls_port = std::stoi(next());
+        else if (arg == "--listen-host") cfg.listen_host = next();
         else if (arg == "--port") cfg.listen_port = std::stoi(next());
         else if (arg == "--ip") cfg.advertised_ip = next();
         else if (arg == "--cert") cfg.cert_path = next();
@@ -113,6 +161,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--allow-unsafe-shell-interpreters") cfg.allow_unsafe_shell_interpreters = true;
         else if (arg == "--paired-pubkey") cfg.pinned_phone_pubkey_path = next();
         else if (arg == "--ide-pubkey") cfg.pinned_ide_pubkey_path = next();
+        else if (arg == "--update-pubkey") update_pubkey_path = next();
         else if (arg == "--allowed-controllers") {
             cfg.allowed_controller_cns.clear();
             std::string cur;
@@ -173,50 +222,19 @@ int main(int argc, char* argv[]) {
             }
         }
     }
-#ifdef _WIN32
-    {
-        char* env_cs = nullptr;
-        std::size_t env_len = 0;
-        if (_dupenv_s(&env_cs, &env_len, "MASS_REQUIRE_CMD_SIG") == 0 && env_cs != nullptr) {
-            const std::unique_ptr<char, decltype(&std::free)> guard(env_cs, &std::free);
-            if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
-            else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
-        }
-        char* env_ai = nullptr;
-        std::size_t ai_len = 0;
-        if (_dupenv_s(&env_ai, &ai_len, "MASS_AI_ENDPOINTS") == 0 && env_ai != nullptr) {
-            const std::unique_ptr<char, decltype(&std::free)> guard(env_ai, &std::free);
-            std::string cur;
-            for (char ch : std::string(env_ai)) {
-                if (ch == ';' || ch == ',') {
-                    if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
-                } else {
-                    cur.push_back(ch);
-                }
-            }
-            if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
-        }
-    }
-#else
-    if (const char* env_cs = std::getenv("MASS_REQUIRE_CMD_SIG")) {
-        if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
-        else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
-    }
-    if (const char* env_ai = std::getenv("MASS_AI_ENDPOINTS")) {
-        std::string cur;
-        for (char ch : std::string(env_ai)) {
-            if (ch == ';' || ch == ',') {
-                if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
-            } else {
-                cur.push_back(ch);
-            }
-        }
-        if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
-    }
-#endif
     std::unique_ptr<mass::logging::RotatingFileTee> log_tee;
     if (!cfg.log_file.empty()) {
         log_tee = std::make_unique<mass::logging::RotatingFileTee>(cfg.log_file, cfg.log_max_bytes);
+    }
+    if (!update_pubkey_path.empty()) {
+        std::ifstream upf(update_pubkey_path, std::ios::binary);
+        if (!upf.is_open()) {
+            std::cerr << "[MASS Node " MASS_VERSION_TAG "] Failed to read --update-pubkey file: " << update_pubkey_path << "\n";
+            return 1;
+        }
+        std::ostringstream upss;
+        upss << upf.rdbuf();
+        mass::node::set_pinned_update_public_key_pem(upss.str());
     }
     if (!enroll_uri.empty()) {
         if (!mass::node::enroll_node_with_join_uri(cfg, enroll_uri)) {

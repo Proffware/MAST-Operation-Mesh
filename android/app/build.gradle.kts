@@ -16,7 +16,7 @@ val releaseKeystorePath: String? =
         ?: System.getenv("MASS_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }?.takeIf { it.isFile }
 
-val defaultMassVersion = "6.1.0"
+val defaultMassVersion = "7.0.0"
 val massVersion: String = sequenceOf(
     "../backend/VERSION",
     "VERSION"

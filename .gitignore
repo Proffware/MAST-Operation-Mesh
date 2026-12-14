@@ -1,43 +1,33 @@
-# Build outputs
+# Secrets, private keys, certificates, tokens, and runtime databases
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+*webui_token.txt
+mass_secrets.key
+license.mass
+
+# Live runtime state, backups, and generated configs
+certs/
+backend/certs/
+backend/webui_live/
+backend/.eus_backups/
+backend/si_memory/
+backend/logs/
+mass_state.db*
+*.sqlite
+*.sqlite3
+.mass_win*_config.cmd
+.mass_linux*_config.sh
+*.log
+
+# Build outputs and release archives
 backend/build/
-backend/build-*/
-android/build/
+backend/build_*/
 android/app/build/
 android/.gradle/
-android/.kotlin/
-android/.cxx/
-android/.externalNativeBuild/
-
-# Local secrets, certs, licenses & runtime state
-backend/certs/
-backend/logs/
-backend/.eus_backups/
-backend/bin/
-backend/license.mass
-backend/mass_state.db*
-backend/vendor_*.pem
-backend/.mass_*
-*.key
-*.crt
-*.pem
-*.log
-*.keystore
-*.jks
-android/local.properties
-
-# IDE & OS
-.vscode/
-.idea/
-android/.idea/
-*.iml
-.DS_Store
-Thumbs.db
-__pycache__/
-*.pyc
-github-release/
 *.zip
-webui_token.txt
-si_memory/
-backend/build_*/
-installer/windows/*.exe
-eus/

@@ -54,7 +54,6 @@ enum class PairResult {
 enum class NodeRegisterResult {
     Registered,
     Updated,
-    LicenseQuotaExceeded, // active_nodes >= max_nodes
     DbError
 };
 
@@ -83,12 +82,16 @@ public:
     bool store_pair_code(const std::string& code, int ttl_seconds = 60);
     bool consume_pair_code(const std::string& code, int max_failed_attempts = 5);
 
-    // Single-use node enrollment tokens (10-minute default TTL, 5-attempt lockout)
-    bool store_node_join_token(const std::string& token, int ttl_seconds = 600);
-    bool consume_node_join_token(const std::string& token, int max_failed_attempts = 5);
+    // Single-use node enrollment tokens (10-minute default TTL, 5-attempt lockout, optional bound_node_id & re-enroll approval)
+    bool store_node_join_token(const std::string& token, int ttl_seconds = 600,
+                               const std::string& bound_node_id = "",
+                               bool allow_reenroll = false);
+    bool consume_node_join_token(const std::string& token, int max_failed_attempts = 5,
+                                 const std::string& requested_node_id = "",
+                                 bool* out_allow_reenroll = nullptr);
 
-    // max_nodes <= 0 disables the cap (unlimited fleet scaling)
-    NodeRegisterResult register_or_update_node(const NodeRecord& node, int max_nodes = 0);
+    // Unlimited node registration (no device limit; deprecated second arg ignored for API compatibility)
+    NodeRegisterResult register_or_update_node(const NodeRecord& node, int deprecated_max_nodes = 0);
     std::vector<NodeRecord> list_nodes();
     std::optional<NodeRecord> get_node(const std::string& node_id);
     bool delete_node(const std::string& node_id);

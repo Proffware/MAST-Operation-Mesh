@@ -206,7 +206,7 @@ object MassApiClient {
                     peerCert.verify(pinnedCa.publicKey)
                     true
                 }.getOrDefault(false)
-                signedByPinnedCa && peerCert.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)
+                signedByPinnedCa && extractCertCommonName(peerCert).equals("mass-master", ignoreCase = true)
             }
             cachedVerifierPem = trimmed
             cachedVerifier = verifier
@@ -253,10 +253,18 @@ object MassApiClient {
         }
     }
 
+    private fun isValidRemoteHost(url: String): Boolean {
+        val u = url.trim()
+        if (u.isEmpty()) return false
+        val host = runCatching { java.net.URI(u).host.orEmpty() }.getOrDefault("")
+        if (host.isBlank() || host.contains('+') || host.contains('=')) return false
+        return host.contains('.') || host.equals("localhost", ignoreCase = true) || host.contains(':')
+    }
+
     suspend fun quickProbe(baseUrl: String, caCertPem: String, timeoutMs: Int = 2000): Boolean =
         withContext(Dispatchers.IO) {
             val trimmed = baseUrl.trim()
-            if (trimmed.isEmpty()) return@withContext false
+            if (!isValidRemoteHost(trimmed)) return@withContext false
             runCatching {
                 val cleanBase = SecurityGuard.normalizeServerAddress(trimmed).trimEnd('/')
                 val conn = (URL("$cleanBase/v1/auth/challenge").openConnection() as? HttpsURLConnection)
@@ -290,10 +298,10 @@ object MassApiClient {
             conn.sslSocketFactory = buildSslSocketFactory(caCertPem)
             conn.hostnameVerifier = buildHostnameVerifier(caCertPem)
             conn.requestMethod = method
-            conn.connectTimeout = 8000
+            conn.connectTimeout = 12_000
             val isLongSsa = path.startsWith("/v1/ssa/query") || path.startsWith("/v1/ssa/approve") || path.startsWith("/v1/ssa/stream")
             val forceClose = isLongSsa || path.startsWith("/v1/files/")
-            conn.readTimeout = if (isLongSsa) 900_000 else if (path.startsWith("/v1/files/")) 120_000 else 15_000
+            conn.readTimeout = if (isLongSsa) 900_000 else if (path.startsWith("/v1/files/")) 120_000 else 25_000
             conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("Connection", if (forceClose) "close" else "keep-alive")
             applyCfAccessHeaders(conn)
@@ -389,8 +397,9 @@ object MassApiClient {
                     val leaf = chain?.firstOrNull()
                         ?: throw CertificateException("Empty server certificate chain during LAN pairing")
                     leaf.checkValidity()
-                    if (!leaf.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)) {
-                        throw CertificateException("Unexpected LAN server certificate subject during pairing")
+                    val cn = extractCertCommonName(leaf)
+                    if (!cn.equals("mass-master", ignoreCase = true)) {
+                        throw CertificateException("Unexpected LAN server certificate CN during pairing")
                     }
                     capturedLeafCert = leaf
                 }
@@ -409,7 +418,7 @@ object MassApiClient {
                 if (!isPrivateLanHost(hostname) || session == null) return@HostnameVerifier false
                 val peerCert = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }.getOrNull()
                     ?: return@HostnameVerifier false
-                peerCert.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)
+                extractCertCommonName(peerCert).equals("mass-master", ignoreCase = true)
             }
         }
 
@@ -486,24 +495,35 @@ object MassApiClient {
             }.getOrNull()
         }
 
+    private fun extractCertCommonName(cert: X509Certificate): String {
+        val dn = cert.subjectX500Principal.name
+        return dn.split(",")
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("CN=", ignoreCase = true) }
+            ?.substringAfter("=")
+            ?.trim()
+            ?: ""
+    }
+
     private fun verifyAndCacheBoundE2eKey(baseUrl: String, caCertPem: String, obj: JSONObject) {
         val e2ePub = obj.optString("e2e_public_key_pem", "")
         if (e2ePub.isBlank()) return
         val trimmedCa = caCertPem.trim()
-        if (trimmedCa.isNotEmpty()) {
-            val sigB64 = obj.optString("e2e_key_signature_b64", "")
-            val masterCertPem = obj.optString("e2e_cert_pem", "")
-            val verified = MassE2eCrypto.verifyBoundE2eKey(
-                e2ePubPem = e2ePub,
-                e2eSigB64 = sigB64,
-                masterCertPem = masterCertPem,
-                pinnedCaPem = trimmedCa
+        if (trimmedCa.isEmpty()) {
+            throw SecurityException("Pinned Master CA certificate is required before trusting E2E public key")
+        }
+        val sigB64 = obj.optString("e2e_key_signature_b64", "")
+        val masterCertPem = obj.optString("e2e_cert_pem", "")
+        val verified = MassE2eCrypto.verifyBoundE2eKey(
+            e2ePubPem = e2ePub,
+            e2eSigB64 = sigB64,
+            masterCertPem = masterCertPem,
+            pinnedCaPem = trimmedCa
+        )
+        if (!verified) {
+            throw SecurityException(
+                "Master E2E public key failed cryptographic binding check against pinned CA certificate"
             )
-            if (!verified) {
-                throw SecurityException(
-                    "Master E2E public key failed cryptographic binding check against pinned CA certificate"
-                )
-            }
         }
         e2ePubKeys[nonceKey(baseUrl)] = e2ePub.trim()
     }
@@ -516,26 +536,39 @@ object MassApiClient {
         return obj.optString("nonce", "") to null
     }
 
-    suspend fun prefetchNonces(baseUrl: String, caCertPem: String, targetCount: Int = 12) {
-        val key = nonceKey(baseUrl)
-        val now = SystemClock.elapsedRealtime()
-        val retained = mutableListOf<CachedNonce>()
-        while (true) {
-            val item = noncePool.poll() ?: break
-            if (item.baseUrl == key && item.expiresAtElapsedMs > now) {
-                retained.add(item)
-            }
-        }
-        retained.forEach { noncePool.offer(it) }
-        val needed = (targetCount - retained.size).coerceAtLeast(0)
-        repeat(needed) {
-            runCatching {
-                val (n, _) = fetchFreshNonce(baseUrl, caCertPem)
-                if (!n.isNullOrEmpty()) {
-                    noncePool.offer(CachedNonce(key, n, SystemClock.elapsedRealtime() + 22_000L))
+    private val refillInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    suspend fun prefetchNonces(baseUrl: String, caCertPem: String, targetCount: Int = 6) {
+        if (!refillInFlight.compareAndSet(false, true)) return
+        try {
+            val key = nonceKey(baseUrl)
+            val now = SystemClock.elapsedRealtime()
+            val retained = mutableListOf<CachedNonce>()
+            while (true) {
+                val item = noncePool.poll() ?: break
+                if (item.baseUrl == key && item.expiresAtElapsedMs > now) {
+                    retained.add(item)
                 }
             }
+            retained.forEach { noncePool.offer(it) }
+            val needed = (targetCount - retained.size).coerceAtLeast(0)
+            repeat(needed) {
+                runCatching {
+                    val (n, _) = fetchFreshNonce(baseUrl, caCertPem)
+                    if (!n.isNullOrEmpty()) {
+                        noncePool.offer(CachedNonce(key, n, SystemClock.elapsedRealtime() + 24_000L))
+                    }
+                }
+            }
+        } finally {
+            refillInFlight.set(false)
         }
+    }
+
+    fun countValidNonces(baseUrl: String): Int {
+        val key = nonceKey(baseUrl)
+        val now = SystemClock.elapsedRealtime()
+        return noncePool.count { it.baseUrl == key && it.expiresAtElapsedMs > now }
     }
 
     private suspend fun acquireNonce(baseUrl: String, caCertPem: String): Pair<String?, ApiResponse?> {
@@ -611,7 +644,7 @@ object MassApiClient {
 
             val sig = MassKeystoreManager.signCanonicalRequestBase64(
                 method = upperMethod,
-                path = cleanPath,
+                path = path,
                 nonce = nonce,
                 body = wireBody ?: ""
             )
@@ -627,22 +660,28 @@ object MassApiClient {
                 headers = hdrs
             )
             val respBody = if (wireRes.isE2e && ephKeyPair != null && wireRes.body.isNotBlank()) {
-                runCatching {
-                    val plain = MassE2eCrypto.decryptEnvelope(
-                        ephKeyPair.private,
-                        wireRes.body,
-                        "RESP\n$cleanPath\n$nonce",
-                        nonce
-                    )
-                    plain.toString(Charsets.UTF_8)
-                }.getOrDefault(wireRes.body)
+                val plain = MassE2eCrypto.decryptEnvelope(
+                    ephKeyPair.private,
+                    wireRes.body,
+                    "RESP\n$cleanPath\n$nonce",
+                    nonce
+                )
+                plain.toString(Charsets.UTF_8)
+            } else if (ephKeyPair != null && wireRes.statusCode in 200..299 && wireRes.body.isNotBlank()) {
+                throw SecurityException("E2E encrypted response required but server returned plaintext (downgrade blocked)")
             } else {
                 wireRes.body
             }
             return ApiResponse(wireRes.statusCode, respBody)
         }
 
-        val firstRes = executeAttempt(forceFreshNonce = false)
+        val firstRes = try {
+            executeAttempt(forceFreshNonce = false)
+        } catch (e: IOException) {
+            // Retry once on transient keep-alive EOF / tunnel reset with a fresh nonce
+            delay(250L)
+            executeAttempt(forceFreshNonce = true)
+        }
         if (firstRes.statusCode == 401 &&
             firstRes.body.contains("nonce", ignoreCase = true)
         ) {
@@ -670,10 +709,20 @@ object MassApiClient {
             val nonce = fetchedNonce ?: ""
             if (nonce.isEmpty()) return ApiResponse(500, """{"error":"Nonce not found"}""")
 
-            val cleanPath = path.substringBefore("?")
+            val signedTarget = if (extraHeaders.containsKey("X-MASS-Node-Id") || extraHeaders.containsKey("X-MASS-Path-B64")) {
+                "$path\n" +
+                    "${extraHeaders["X-MASS-Node-Id"].orEmpty()}|" +
+                    "${extraHeaders["X-MASS-Path-B64"].orEmpty()}|" +
+                    "${extraHeaders["X-MASS-Offset"].orEmpty()}|" +
+                    "${extraHeaders["X-MASS-Truncate"].orEmpty()}|" +
+                    "${extraHeaders["X-MASS-Finalize"].orEmpty()}|" +
+                    "${extraHeaders["X-MASS-Expected-SHA256"].orEmpty()}"
+            } else {
+                path
+            }
             val sig = MassKeystoreManager.signCanonicalBinaryRequestBase64(
                 method = "POST",
-                path = cleanPath,
+                path = signedTarget,
                 nonce = nonce,
                 bodyBytes = bodyBytes
             )
@@ -747,7 +796,7 @@ object MassApiClient {
             if (errRes != null || fetchedNonce.isNullOrEmpty()) {
                 throw IllegalStateException("Challenge HTTP ${errRes?.statusCode ?: 500}")
             }
-            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", pathOnly, fetchedNonce, "")
+            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", fullPath, fetchedNonce, "")
             val conn = (URL("$cleanBase$fullPath").openConnection() as? HttpsURLConnection)
                 ?: throw IllegalStateException("Yalnızca HTTPS desteklenir.")
             conn.sslSocketFactory = buildSslSocketFactory(caCertPem)
@@ -953,7 +1002,7 @@ object MassApiClient {
             if (errRes != null || fetchedNonce.isNullOrEmpty()) {
                 throw IllegalStateException("Challenge HTTP ${errRes?.statusCode ?: 500}")
             }
-            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", pathOnly, fetchedNonce, "")
+            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", fullPath, fetchedNonce, "")
             val conn = (URL("$cleanBase$fullPath").openConnection() as? HttpsURLConnection)
                 ?: throw IllegalStateException("Yalnızca HTTPS desteklenir.")
             conn.sslSocketFactory = buildSslSocketFactory(caCertPem)
@@ -1193,7 +1242,7 @@ object MassApiClient {
             if (errRes != null || fetchedNonce.isNullOrEmpty()) {
                 throw IllegalStateException("Challenge HTTP ${errRes?.statusCode ?: 500}")
             }
-            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", pathOnly, fetchedNonce, "")
+            val sig = MassKeystoreManager.signCanonicalRequestBase64("GET", fullPath, fetchedNonce, "")
             val conn = (URL("$cleanBase$fullPath").openConnection() as? HttpsURLConnection)
                 ?: throw IllegalStateException("Yalnızca HTTPS desteklenir.")
             conn.sslSocketFactory = buildSslSocketFactory(caCertPem)

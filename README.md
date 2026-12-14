@@ -1,148 +1,83 @@
-# MASS Portal (`v6.1.0`)
+# Mast Operation Mesh (`v7.0.0-rc1`)
 
-MASS Portal is a self-hosted remote management, desktop control, and distributed local AI orchestration stack built for direct control over your own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a **Master WebUI Control Panel** (`:6280`), **native GUI installers** (Windows WPF `.exe` and Linux Tkinter GUI), **1-click Join Token node enrollment**, and a Jetpack Compose Android app — providing live telemetry, interactive remote desktop streaming, a persistent remote shell, SHA-256 verified file transfers, unlimited node scaling (Base 16), and a **Distributed AGI Compute Mesh** with per-chat persistent `mem.md` memory and full Markdown/diagram rendering.
+**Mast Operation Mesh** is a **free, open source (GNU AGPLv3), no license key, no device limit** self-hosted, local-AI-native **Fleet Operations & SI Mesh** platform engineered in C++20 for supervised and policy-governed management of Windows and Linux hosts — with **zero cloud dependency**, **offline device authentication (mTLS)**, and **zero phone-home**.
 
-For more about the next update, check out [DevLog.md](./DevLog.md).
-
-> **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
+> **Özet (Türkçe):** Mast Operation Mesh, bulut bağımlılığı olmadan yerel ağdaki veya VPN üzerindeki Windows/Linux makineleri güvenli politika kapısı, çok kiracılı RBAC, mTLS ve yerel LLM destekli **SI Mesh** ile yöneten açık kaynak (GNU AGPLv3) bir operasyon platformudur.
 >
-> **Upgrade Recommended (`v6.0.0` and earlier):** Upgrading to `v6.1.0` introduces **1-click Join Token node enrollment** (`+ Add Node` in WebUI / `mass-cli node join-token` / `mass_node --enroll`), **native GUI installers** (`MASS-Portal-Installer.exe` on Windows & `mass_installer_gui.py` on Linux), and automatic local certificate CN repair — eliminating manual certificate copying when adding worker nodes while keeping strict per-node ECDSA P-256 mTLS (`CN == node_id`). See [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) or run EUS with `--readme`.
+> **Pre-Audit Notice:** Mast Operation Mesh is independently engineered and has not undergone an external third-party security audit. Review [SECURITY.md](SECURITY.md) before exposing services outside a trusted LAN or VPN.
 
-## How It Fits Together
+---
 
-A typical setup runs one **Master** host on your network and one or more **Node** agents on Linux, Raspberry Pi, or Windows machines (the Master host usually runs a local Node agent for itself too).
+## Honest Feature & Tool Matrix (`v7.0.0-rc1`, `v7-test @ fa394c6`)
 
-- `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
-- `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
-- `installer/` — Native GUI installers: standalone Windows WPF installer (`installer/windows/MASS-Portal-Installer.exe`, built automatically in GitHub Releases) and Linux/Raspberry Pi Tkinter GUI (`installer/linux/mass_installer_gui.py`) for 1-click Master setup, Join Token worker onboarding, and service management.
-- `tests/e2e/` — Isolated Python end-to-end and security regression suites.
-- **GitHub Releases** — Prebuilt Windows/Linux/ARM64 backend packages, compiled `MASS-Portal-Installer.exe`, Android APK, and SHA-256 checksums (`SHA256SUMS.txt`). See [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) for v6.1.0 release notes.
+| Capability | Current Status | Notes |
+|---|---|---|
+| **Policy Engine & Central Gate** | Implemented & Unit-Tested (106 Windows tests, Red→Green mutation-tested) | Compiler-enforced central `ActionExecutionGate` (`Strict` / `Hybrid` / `Autonomous`); server-side strictest-wins policy; single-use SHA-256-bound approvals; prompt-injection tainting; shell-free read-only `argv` allowlist; scheduled job pre-approvals (Rev 3) *(subject to code review; not formally proven unbypassable)* |
+| **Registered Fleet & Control Tools** | **61 tools registered**, **61 executable** (`44` in `pc_control.cpp`, `16` in `rmm_tools.cpp`, `1` Master-only `wol.wake`) | Exact current breakdown in [RMM_ROADMAP_V7.md](RMM_ROADMAP_V7.md) *(historical Stage 0 snapshot in [AUDIT_INVENTORY_V7.md](AUDIT_INVENTORY_V7.md))* |
+| **Multi-Tenant Hierarchy & RBAC** | Implemented & Unit-Tested | `Org -> Client -> Site -> Group -> Node`; 4 roles (`admin`, `technician`, `readonly`, `client_portal`); default-deny tenant scoping |
+| **CSR Enrollment & TLS CA Pinning (Stage 6-0)** | Implemented & Unit-Tested (Red→Green mutation-tested) | Mandatory `ca_sha256` pinned inside TLS 1.3 handshake; node-side ECDSA P-256 keygen + PKCS#10 CSR (`node.key` never touches Master); Windows `PROTECTED_DACL` / POSIX `0600`; 90-day leaf certs; `mass-cli node issue-cert` disabled by default (`--unsafe-server-keygen`) |
+| **Persistent Scheduled Power** | Implemented & Unit-Tested | Survives Master restarts; server-epoch countdown banner + idempotent gated Cancel across all WebUI views |
+| **Alerting & Channels** | Implemented (Unit-Tested; live webhook VM test pending) | Auto-dispatch on open/resolve to Telegram/Slack/Teams/Webhook; cooldown, quiet hours, DPAPI/AES-GCM secret encryption, SSRF guard |
+| **Predictive Maintenance** | Implemented & Unit-Tested | Requires >= 6 samples over >= 30 min (`collecting_data` / `N/A` before baseline) |
+| **Internal Control Checklist** | Implemented & Unit-Tested | Self-assessment checklist mapped to KVKK / ISO 27001 / SOC 2 controls (explicitly **not** a certification) |
+| **NAT / Internet Relay** | **Design Only** ([RELAY_ARCHITECTURE_DESIGN.md](RELAY_ARCHITECTURE_DESIGN.md) Rev 3) | Awaiting implementation approval; currently LAN/VPN mTLS |
+| **Windows / Linux / macOS Agents** | Windows MSVC builds cleanly (`-DMASS_WERROR=ON`, 106/106 tests PASS) | **Linux build targets exist in CMake but have NOT yet been executed in CI or on a live Linux VM**; macOS agent not implemented; full multi-VM E2E verification pending |
 
-## Ports & Network Layout
+---
 
-| Port | Service | Scope | What It Handles |
+## Architecture & Ports
+
+| Port | Service | Scope | Purpose |
 | :--- | :--- | :--- | :--- |
-| `6280` | `mass_master` | Localhost / LAN | Master WebUI Control Panel — PBKDF2 Master Password auth, fleet dashboard, remote desktop, console, files, system, and AGI Compute Mesh |
-| `6277` | `mass_master` | LAN / VPN | Android Portal HTTPS API — TLS 1.3, per-request 30 s ECDSA P-256 nonce auth, and CA-bound `X-MASS-E2E: v1` encryption |
-| `8444` | `mass_master` | Internal LAN only | Internal Node & IDE coordinator — TLS 1.3 mTLS with strict `CN` role and per-node identity checks |
-| `8445` | `mass_node` | Internal LAN only | Node control server — TLS 1.3 mTLS for shell sessions, file transfers, remote desktop, and system actions |
-| `11434` / `18080` / `1234` | Local LLMs *(optional)* | Localhost / LAN | Ollama, `llama.cpp`, LM Studio, or OpenAI-compatible runtimes discovered by the AGI Compute Mesh |
+| `6280` | `mass_master` | Localhost / LAN | Master WebUI Control Panel (Fleet Operations, Remote Desktop, Console, Files, SI Mesh) |
+| `6277` | `mass_master` | LAN / VPN | Android Portal HTTPS API (TLS 1.3, ECDSA P-256 nonce auth, `X-MASS-E2E: v1`) |
+| `8444` | `mass_master` | Internal LAN only | Internal Node & IDE mTLS Coordinator (`CN == node_id` enforced) |
+| `8445` | `mass_node` | Internal LAN only | Node control server (mTLS, agent-side command signature verification) |
+| `11434` / `18080` / `1234` | Local LLMs *(optional)* | Localhost / LAN | Ollama, `llama.cpp`, LM Studio, or OpenAI-compatible runtimes discovered by SI Mesh |
 
-> **Network Exposure Note:** Ports `8444` and `8445` must stay strictly on your internal network and should never be exposed to the internet. Even for `:6277`, accessing your Master over a VPN like **Tailscale** or **WireGuard** is safer than opening ports through router port forwarding.
-
-## Security Model & Honest Trade-Offs
-
-To save you from having to dig through the source just to check the fundamentals, here is where v5.2.0 stands in code today—including the parts that still carry real trade-offs:
-
-1. **Project maturity:** This is a new, solo-developed project with no independent security audit yet. Treat it as pre-audit alpha software and follow least privilege.
-2. **Enforced by default vs. opt-in:** Starting in v5.1.0 and carried into v5.2.0, core defenses are **on by default**—not just documentation recommendations: `mass_master` enforces `require_e2e = true` (rejecting plaintext portal requests with `426`), `require_ide_sig = true`, `enforce_node_cert_cn = true`, pairing rate limits (`5 req/min/IP`), and a global 5-attempt pair-code lockout; `mass_node` enforces `require_cmd_sig = true`; and public `*.trycloudflare.com` quick tunnels are disabled by default. Two controls remain opt-in by necessity: `--require-attestation` / `--attestation-roots` (because emulators and non-GMS Android devices lack Google hardware attestation roots) and `--shell-allowlist` (because which leaf binaries are allowed depends on the host).
-3. **Transport TLS vs. E2E key binding & first-pairing trust (TOFU):** Transport TLS validation depends on the address scope: **public / tunnel URLs** validate the outer HTTPS certificate against Android's **system CA trust store** (skipping TOFU on first pairing), while **private LAN addresses** validate the Master's self-signed certificate against your **pinned `ca.crt`**. At the application layer (`X-MASS-E2E: v1`), to stop a TLS-terminating proxy or MITM from swapping the server's E2E key, the Master signs `"MASS-E2E-KEY-V1\n" + e2e_public_key_pem` with `master.key` and returns `e2e_key_signature_b64` alongside `master.crt`; whenever `ca.crt` is pinned (imported manually or saved during pairing), the Android app verifies that `master.crt` is valid, chains to that pinned `ca.crt`, and carries `CN=mass-master`—refusing plaintext fallback. If you rely on first-use **LAN TOFU** instead of copying `ca.crt` manually, that initial pairing moment is the weakest point: prefer pasting `backend/certs/ca.crt` directly or verifying the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` out of band.
-4. **6-digit pairing code protection:** A 6-digit code is valid for 60 seconds and single-use. To prevent brute-forcing (1-in-1,000,000 space), `/v1/device/pair` applies **both** per-IP rate limiting (`5 req/min/IP` default) and a global SQLite lockout that burns active codes immediately after **5 failed guesses** across any number of IPs.
-5. **Dedicated per-node certificates (`CN=<node_id>`):** Never copy a single shared `node.crt`/`node.key` across multiple hosts—if one machine were compromised, it would hold every node's identity and weaken lateral-movement isolation. Issue a dedicated keypair and certificate per machine with `mass-cli node issue-cert --node-id <ID> --ip <IP>`. By default, the Master enforces `peer_cn == node_id` (`403 Forbidden` on mismatch) and checks the target node's `CN` on outbound mTLS connections.
-6. **`--shell-allowlist` interpreter pitfall:** Putting shells or script interpreters (`bash`, `sh`, `powershell`, `pwsh`, `cmd`, `python*`, `perl*`, `ruby*`, `node`, `awk`, `env`, `xargs`, `sudo`, etc.) into `--shell-allowlist` effectively voids the restriction. List only specific leaf binaries (such as `systemctl`, `df`, `uptime`). `mass_node` enforces this by refusing interpreters and exec wrappers both at startup and at runtime by default.
-7. **`sudo` passwords over the network:** The protocol still allows sending a `sudo` password for interactive convenience (protected inside the E2E envelope and zeroed from memory immediately after use), but this is not recommended in production. Prefer narrow `NOPASSWD:` entries in `/etc/sudoers.d/mass-node` scoped to only the exact commands you need.
-8. **Ports & remote access:** Keep `8444` and `8445` LAN-only, and prefer Tailscale or WireGuard over forwarding `6277` on your router.
-9. **SHA-256 verification caveat:** Verifying EUS scripts against `eus/SHA256SUMS.txt` hosted in the **same** GitHub Release catches corrupted downloads and third-party mirror tampering, not a compromised GitHub account that modifies both files together. Inspect the script before running it, check against a signed commit, or build directly from source.
-
-For full threat-model details, flags, and revocation commands, see [SECURITY.md](SECURITY.md).
+---
 
 ## Building from Source
-
-### Linux & Raspberry Pi (x86_64 / ARM64)
-
-```bash
-sudo apt update
-sudo apt install -y build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
-
-cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
-cmake --build backend/build -j"$(nproc)"
-ctest --test-dir backend/build --output-on-failure
-```
-
-For remote desktop capture and input injection on X11 hosts, also install `scrot`, `xdotool`, `wmctrl`, and `ffmpeg`.
 
 ### Windows (MSVC + vcpkg)
 
 ```powershell
 vcpkg install openssl:x64-windows sqlite3:x64-windows nlohmann-json:x64-windows
 
-cmake -S backend -B backend/build -A x64 `
+cmake -S backend -B backend/build -A x64 -DMASS_WERROR=ON `
   -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
   -DVCPKG_TARGET_TRIPLET=x64-windows
 cmake --build backend/build --config Release --parallel
 ctest --test-dir backend/build -C Release --output-on-failure
 ```
 
-### Android Client
+### Linux (x86_64 / ARM64) *(Not Yet Verified in CI)*
 
-Requires JDK 21 (or the JBR bundled with Android Studio) and the Android SDK:
+> **Verification Note:** Linux CMake build paths and POSIX code exist in the repository, but have **not yet been executed in GitHub Actions CI or on a live Linux VM** for `v7-test`. Treat Linux builds as unverified until CI/VM testing completes.
 
 ```bash
-cd android
-./gradlew testDebugUnitTest assembleDebug
+sudo apt update && sudo apt install -y build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release -DMASS_WERROR=ON
+cmake --build backend/build -j"$(nproc)"
+ctest --test-dir backend/build --output-on-failure
 ```
 
-## Quick Start — GUI Installer or 1-File EUS (Recommended)
+---
 
-You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full repo clone.
+## Operations: Health, Metrics & Backups
+- **Health Check:** `GET /api/health` (authenticated `read_fleet`) — uptime, storage/WAL size, online nodes, audit-chain status.
+- **Metrics:** `GET /api/metrics` (JSON) or `GET /api/metrics?format=prometheus` (`read_audit`).
+- **Online Backup:** `POST /api/rmm/backup/create` (Admin) creates a WAL-safe snapshot via SQLite Online Backup API under `<db_dir>/backups/`.
+- **WAL & Retention Maintenance:** Runs automatically every hour (`POST /api/rmm/maintenance/run` for manual trigger); caps WAL size at 16 MB and prunes expired telemetry/events.
 
-- **Windows GUI Installer (Easiest):** Download `MASS-Portal-Installer.exe` from the [latest GitHub Release](https://github.com/Proffware/MASS-PORTAL/releases/latest) and double-click it — choose **Main Server (Master + WebUI)** or **Join as Worker Node** (paste the Join Token from Master WebUI), with automatic UAC elevation, firewall setup, and cert repair.
-- **Linux / Raspberry Pi GUI Installer:** Run `python3 installer/linux/mass_installer_gui.py` (or use `MASS_EUS.sh` on headless hosts).
-- **1-File CLI EUS:** Download `MASS_EUS.bat` (`MASS_EUS_v6.1.0.bat`) on Windows or `MASS_EUS.sh` (`MASS_EUS_v6.1.0.sh`) on Linux/Raspberry Pi:
-  ```bash
-  chmod +x MASS_EUS.sh && ./MASS_EUS.sh
-  ```
-  *(Installs cleanly to `C:\MASS-Portal\backend` on Windows or `~/mass-portal/backend` on Linux by default. Verify checksums first with `sha256sum -c SHA256SUMS.txt`.)*
-
-### Manual Start (from a cloned repo)
-
-### 1. Start the Master (plus local Node)
-
-The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generation, local `license.mass` generation, firewall rules, and service startup, then print a 6-digit pairing code and the Master CA's SHA-256 fingerprint:
-
-> *Notes:*
-> - **Node Capacity:** Base capacity starts at `16` nodes with **unlimited** fleet scaling enabled (no hard cap on registered nodes). The local offline Ed25519 machine-binding file is generated automatically on first run with no phone-home or cloud activation.
-> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v6.1.0`, read dynamically from `backend/VERSION`).
-
-- **Linux:**
-  ```bash
-  cd backend
-  chmod +x start_mass_v3.bash && ./start_mass_v3.bash
-  ```
-- **Windows:**
-  ```bat
-  cd backend
-  start_mass_v3.bat
-  ```
-
-### 2. Add Additional Nodes (1-Click Join Token — No Manual Cert Copying)
-
-Each node gets its own unique ECDSA P-256 certificate (`CN=<NODE_ID>`) signed by the Master's internal CA. No private keys are shipped in this repository.
-
-1. **Generate a 10-minute single-use Join Token** on Master:
-   - **WebUI:** Open `http://127.0.0.1:6280` -> Dashboard -> click **`+ Add Node`** and copy the `mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>` URI.
-   - **CLI:** `./backend/build/mass-cli node join-token` *(Windows: `backend\build\Release\mass-cli.exe node join-token`)*.
-2. **Enroll the new machine** (verifies the pinned Master CA SHA-256 over TLS 1.3 and saves its dedicated `ca.crt`, `node.crt`, `node.key` automatically):
-   - **Windows GUI:** Run `MASS-Portal-Installer.exe` -> **Join as Worker Node** -> paste the Join Token -> click **Join Fleet**.
-   - **Linux / Raspberry Pi GUI or CLI:**
-     ```bash
-     ./setup_mass_node_v3.bash --join "mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>"
-     ```
-   - **Windows CLI:**
-     ```bat
-     setup_mass_node_v3.bat --join "mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>"
-     ```
-
-*(Manual offline certificate issuance via `mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>` remains supported for air-gapped hosts.)*
-
-### 3. Pair the Android App
-
-Open **Settings** in the Android app, set the Master URL (`https://<MASTER_IP>:6277`), paste `backend/certs/ca.crt` directly (or verify the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` instead of blind TOFU), and enter the 6-digit code.
-
-## Further Reading
-
-- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, default protections, and known limitations
-- [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) — Detailed v6.1.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v6.1.0.{sh,bat}`)
-- [backend/starter_guide.md](backend/starter_guide.md) — Step-by-step setup, pairing, and daily administration
-- [backend/README.md](backend/README.md) — Backend build options and `mass-cli` reference
-- [CHANGELOG.md](CHANGELOG.md) — Release history
+## Documentation & Governance
+- Security policy & threat model: [SECURITY.md](SECURITY.md)
+- Honest inventory & tool audit: [AUDIT_INVENTORY_V7.md](AUDIT_INVENTORY_V7.md)
+- Roadmap: [RMM_ROADMAP_V7.md](RMM_ROADMAP_V7.md)
+- NAT Relay architecture design: [RELAY_ARCHITECTURE_DESIGN.md](RELAY_ARCHITECTURE_DESIGN.md)
+- Release signing plan: [docs/RELEASE_SIGNING_PLAN.md](docs/RELEASE_SIGNING_PLAN.md)
+- Scheduled job pre-approval design: [docs/SCHEDULED_JOB_PREAPPROVAL_DESIGN.md](docs/SCHEDULED_JOB_PREAPPROVAL_DESIGN.md)
+- DPAPI secret storage & DR plan: [docs/DPAPI_SECRET_STORAGE_PLAN.md](docs/DPAPI_SECRET_STORAGE_PLAN.md)
+- Legacy node key cleanup & CSR re-enrollment: [docs/NODE_KEY_CLEANUP_AND_REENROLLMENT.md](docs/NODE_KEY_CLEANUP_AND_REENROLLMENT.md)
+- CycloneDX SBOM: [sbom/mast-operation-mesh-v7.cdx.json](sbom/mast-operation-mesh-v7.cdx.json)
+- License: GNU AGPLv3 — free, open source, no license key, no device limit ([LICENSE](LICENSE), [NOTICE](NOTICE))

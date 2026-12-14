@@ -18,9 +18,6 @@ BUILD_DIR="${ROOT_DIR}/build"
 BIN_DIR="${ROOT_DIR}/bin"
 CERTS_DIR="${ROOT_DIR}/certs"
 DB_PATH="${ROOT_DIR}/mass_state.db"
-LICENSE_PATH="${ROOT_DIR}/license.mass"
-VENDOR_PRIV="${ROOT_DIR}/vendor_priv.pem"
-VENDOR_PUB="${ROOT_DIR}/vendor_pub.pem"
 TUNNEL_LOG="${ROOT_DIR}/mass_tunnel.log"
 
 PORTAL_PORT=6277
@@ -174,21 +171,21 @@ EOF
         -keyout "${CERTS_DIR}/master.key" -out "${CERTS_DIR}/master.csr" \
         -subj "/CN=mass-master" 2>/dev/null
     openssl x509 -req -in "${CERTS_DIR}/master.csr" -CA "${CERTS_DIR}/ca.crt" -CAkey "${CERTS_DIR}/ca.key" \
-        -CAcreateserial -out "${CERTS_DIR}/master.crt" -days 825 \
+        -CAcreateserial -out "${CERTS_DIR}/master.crt" -days 90 \
         -extfile "${CERTS_DIR}/leaf_ext.cnf" -extensions v3_leaf 2>/dev/null
 
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
         -keyout "${CERTS_DIR}/node.key" -out "${CERTS_DIR}/node.csr" \
         -subj "/CN=${HOST_NAME}" 2>/dev/null
     openssl x509 -req -in "${CERTS_DIR}/node.csr" -CA "${CERTS_DIR}/ca.crt" -CAkey "${CERTS_DIR}/ca.key" \
-        -CAcreateserial -out "${CERTS_DIR}/node.crt" -days 825 \
+        -CAcreateserial -out "${CERTS_DIR}/node.crt" -days 90 \
         -extfile "${CERTS_DIR}/leaf_ext.cnf" -extensions v3_leaf 2>/dev/null
 
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
         -keyout "${CERTS_DIR}/ide.key" -out "${CERTS_DIR}/ide.csr" \
         -subj "/CN=mass-ide" 2>/dev/null
     openssl x509 -req -in "${CERTS_DIR}/ide.csr" -CA "${CERTS_DIR}/ca.crt" -CAkey "${CERTS_DIR}/ca.key" \
-        -CAcreateserial -out "${CERTS_DIR}/ide.crt" -days 825 \
+        -CAcreateserial -out "${CERTS_DIR}/ide.crt" -days 90 \
         -extfile "${CERTS_DIR}/leaf_ext.cnf" -extensions v3_leaf 2>/dev/null
 
     chmod 600 "${CERTS_DIR}"/*.key
@@ -197,16 +194,8 @@ else
     echo "[3/7] Valid X.509 v3 SAN certificates verified."
 fi
 
-# 4. Hardware-Bound License
-if [[ "${NODE_ONLY}" -eq 0 ]]; then
-    echo "[4/7] Ensuring hardware-bound Ed25519 license.mass..."
-    if [[ ! -f "${VENDOR_PRIV}" || ! -f "${VENDOR_PUB}" ]]; then
-        "${BUILD_DIR}/mass_keygen" gen-keys "${VENDOR_PRIV}" "${VENDOR_PUB}"
-        chmod 600 "${VENDOR_PRIV}"
-    fi
-    "${BUILD_DIR}/mass_keygen" sign --priv "${VENDOR_PRIV}" --machine-id self \
-        --max-nodes 16 --expires 2030-12-31T23:59:59Z --out "${LICENSE_PATH}"
-fi
+# 4. Open-source confirmation (free, open source, no license key, no device limit)
+echo "[4/7] Free, open source (GNU AGPLv3) — no license key, no device limit."
 
 # 5. Stop stale processes, fix permissions, open firewall
 echo "[5/7] Stopping stale processes & opening port ${PORTAL_PORT}..."
@@ -230,11 +219,19 @@ if [[ "${ENABLE_DISCOVERY}" -eq 1 ]]; then
     EXTRA_MASTER_FLAGS="${EXTRA_MASTER_FLAGS} --enable-discovery"
 fi
 mkdir -p "${ROOT_DIR}/logs"
+MASTER_ENV_LINE=""
 if [[ -n "${MASS_REMOTE_URL:-}" ]]; then
     EXTRA_MASTER_FLAGS="${EXTRA_MASTER_FLAGS} --remote-url ${MASS_REMOTE_URL}"
 fi
 if [[ -n "${MASS_CF_ACCESS_CLIENT_ID:-}" && -n "${MASS_CF_ACCESS_CLIENT_SECRET:-}" ]]; then
-    EXTRA_MASTER_FLAGS="${EXTRA_MASTER_FLAGS} --cf-access-client-id ${MASS_CF_ACCESS_CLIENT_ID} --cf-access-client-secret ${MASS_CF_ACCESS_CLIENT_SECRET}"
+    # Store CF Access credentials in a 0600 EnvironmentFile instead of world-readable systemd ExecStart / /proc/cmdline
+    MASTER_ENV_FILE="${CERTS_DIR}/master.env"
+    umask 077
+    printf 'MASS_CF_ACCESS_CLIENT_ID=%s\nMASS_CF_ACCESS_CLIENT_SECRET=%s\n' \
+        "${MASS_CF_ACCESS_CLIENT_ID}" "${MASS_CF_ACCESS_CLIENT_SECRET}" > "${MASTER_ENV_FILE}"
+    chmod 600 "${MASTER_ENV_FILE}"
+    chown "${RUN_USER}:${RUN_USER}" "${MASTER_ENV_FILE}" >/dev/null 2>&1 || true
+    MASTER_ENV_LINE="EnvironmentFile=${MASTER_ENV_FILE}"
 fi
 
 # 6. Install & Start Systemd Services
@@ -253,7 +250,8 @@ User=${RUN_USER}
 NoNewPrivileges=yes
 PrivateTmp=yes
 WorkingDirectory=${ROOT_DIR}
-ExecStart=${BUILD_DIR}/mass_master --port ${PORTAL_PORT} --node-port ${NODE_MTLS_PORT} --db ${DB_PATH} --license ${LICENSE_PATH} --pubkey ${VENDOR_PUB} --cert ${CERTS_DIR}/master.crt --key ${CERTS_DIR}/master.key --ca ${CERTS_DIR}/ca.crt --log-file ${ROOT_DIR}/logs/master.log ${EXTRA_MASTER_FLAGS}
+${MASTER_ENV_LINE}
+ExecStart=${BUILD_DIR}/mass_master --port ${PORTAL_PORT} --node-port ${NODE_MTLS_PORT} --db ${DB_PATH} --cert ${CERTS_DIR}/master.crt --key ${CERTS_DIR}/master.key --ca ${CERTS_DIR}/ca.crt --log-file ${ROOT_DIR}/logs/master.log ${EXTRA_MASTER_FLAGS}
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
@@ -317,11 +315,27 @@ if [[ "${NODE_ONLY}" -eq 0 && "${ENABLE_4G_TUNNEL}" -eq 1 ]]; then
     elif [[ -x "${BIN_DIR}/cloudflared" ]]; then
         CF_BIN="${BIN_DIR}/cloudflared"
     else
-        ARCH="$(uname -m)"
-        CF_ARCH="amd64"
-        [[ "${ARCH}" == "aarch64" || "${ARCH}" == "arm64" ]] && CF_ARCH="arm64"
-        curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${CF_ARCH}" \
-            -o "${BIN_DIR}/cloudflared" && chmod +x "${BIN_DIR}/cloudflared" && CF_BIN="${BIN_DIR}/cloudflared" || true
+        # Refuse unverified remote binary execution unless an explicit pinned SHA-256 is provided
+        if [[ -n "${MASS_CLOUDFLARED_SHA256:-}" ]]; then
+            ARCH="$(uname -m)"
+            CF_ARCH="amd64"
+            [[ "${ARCH}" == "aarch64" || "${ARCH}" == "arm64" ]] && CF_ARCH="arm64"
+            CF_VER="${MASS_CLOUDFLARED_VERSION:-2025.2.0}"
+            CF_TMP="${BIN_DIR}/cloudflared.tmp.$$"
+            if curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/${CF_VER}/cloudflared-linux-${CF_ARCH}" -o "${CF_TMP}"; then
+                GOT_CF_SHA="$(sha256sum "${CF_TMP}" | awk '{print $1}')"
+                if [[ "${GOT_CF_SHA}" == "${MASS_CLOUDFLARED_SHA256}" ]]; then
+                    chmod 0755 "${CF_TMP}" && mv -f "${CF_TMP}" "${BIN_DIR}/cloudflared" && CF_BIN="${BIN_DIR}/cloudflared"
+                else
+                    echo "[ERROR] cloudflared SHA-256 mismatch (got ${GOT_CF_SHA}); refusing unverified binary."
+                    rm -f "${CF_TMP}"
+                fi
+            else
+                rm -f "${CF_TMP}"
+            fi
+        else
+            echo "[INFO] cloudflared not found in PATH. Install via signed OS/Cloudflare apt/rpm package or set MASS_CLOUDFLARED_SHA256 for verified download."
+        fi
     fi
 
     if [[ -n "${CF_BIN}" ]]; then
@@ -392,7 +406,7 @@ fi
 
 if [[ "${INSTALL_SERVICE}" -eq 0 ]]; then
     exec "${BUILD_DIR}/mass_master" --port "${PORTAL_PORT}" --node-port "${NODE_MTLS_PORT}" \
-        --db "${DB_PATH}" --license "${LICENSE_PATH}" --pubkey "${VENDOR_PUB}" \
+        --db "${DB_PATH}" \
         --cert "${CERTS_DIR}/master.crt" --key "${CERTS_DIR}/master.key" --ca "${CERTS_DIR}/ca.crt" \
         --log-file "${ROOT_DIR}/logs/master.log" ${EXTRA_MASTER_FLAGS}
 fi

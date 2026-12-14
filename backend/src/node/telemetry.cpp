@@ -280,22 +280,32 @@ void parse_nvidia_smi_stream(FILE* pipe, master::NodeTelemetrySnapshot& snap) {
 
 void collect_all_gpus(master::NodeTelemetrySnapshot& snap) {
 #ifdef _WIN32
-    FILE* pipe = _popen(
-        "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total "
-        "--format=csv,noheader,nounits 2>NUL",
-        "r");
-    if (pipe) {
-        parse_nvidia_smi_stream(pipe, snap);
-        _pclose(pipe);
+    char sys_dir[MAX_PATH] = {};
+    const UINT slen = GetSystemDirectoryA(sys_dir, MAX_PATH);
+    if (slen > 0 && slen < MAX_PATH) {
+        const std::filesystem::path nvsmi = std::filesystem::path(sys_dir) / "nvidia-smi.exe";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(nvsmi, ec)) {
+            const std::string cmd = "\"" + nvsmi.string() +
+                "\" --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total "
+                "--format=csv,noheader,nounits 2>NUL";
+            FILE* pipe = _popen(cmd.c_str(), "r");
+            if (pipe) {
+                parse_nvidia_smi_stream(pipe, snap);
+                _pclose(pipe);
+            }
+        }
     }
 #else
-    FILE* pipe = popen(
-        "nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total "
-        "--format=csv,noheader,nounits 2>/dev/null",
-        "r");
-    if (pipe) {
-        parse_nvidia_smi_stream(pipe, snap);
-        pclose(pipe);
+    if (std::filesystem::is_regular_file("/usr/bin/nvidia-smi")) {
+        FILE* pipe = popen(
+            "/usr/bin/nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total "
+            "--format=csv,noheader,nounits 2>/dev/null",
+            "r");
+        if (pipe) {
+            parse_nvidia_smi_stream(pipe, snap);
+            pclose(pipe);
+        }
     }
 
     namespace fs = std::filesystem;

@@ -2,6 +2,7 @@
 #include "mass/db.hpp"
 #include "mass/machine_id.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -26,10 +27,11 @@ void print_usage() {
               << "  mass-cli [--db mass_state.db] device revoke\n"
               << "  mass-cli [--db mass_state.db] ide register <pubkey.pem>\n"
               << "  mass-cli [--db mass_state.db] ide revoke\n"
-              << "  mass-cli [--db mass_state.db] node join-token [--ip <MASTER_IP>] [--port 6277] [--ttl 600] [--ca certs/ca.crt]\n"
-              << "  mass-cli node issue-cert --node-id <ID> [--ip <IP>] [--dns <HOST>]\n"
-              << "           [--ca-cert certs/ca.crt] [--ca-key certs/ca.key]\n"
-              << "           [--out-dir certs/nodes/<ID>] [--days 825]\n"
+              << "  mass-cli [--db mass_state.db] node join-token [--ip <MASTER_IP>] [--port 6277] [--ttl 600]\n"
+              << "           [--node-id <ID>] [--allow-reenroll] [--ca certs/ca.crt]\n"
+              << "  mass-cli node issue-cert --unsafe-server-keygen --node-id <ID> [--ip <IP>]\n"
+              << "           [--dns <HOST>] [--ca-cert certs/ca.crt] [--ca-key certs/ca.key]\n"
+              << "           [--out-dir certs/nodes/<ID>] [--days 90]\n"
               << "  mass-cli [--db mass_state.db] status\n";
 }
 
@@ -80,15 +82,23 @@ int main(int argc, char* argv[]) {
         int portal_port = 6277;
         int ttl_sec = 600;
         std::string ca_cert_path = "certs/ca.crt";
+        std::string bound_node_id;
+        bool allow_reenroll = false;
         for (int i = arg_idx + 2; i < argc; ++i) {
             const std::string a = argv[i];
             auto next = [&]() -> std::string {
                 return (i + 1 < argc) ? std::string(argv[++i]) : "";
             };
             if (a == "--ip") master_ip = next();
-            else if (a == "--port") portal_port = std::stoi(next());
-            else if (a == "--ttl") ttl_sec = std::stoi(next());
+            else if (a == "--port") portal_port = std::clamp(std::stoi(next()), 1, 65535);
+            else if (a == "--ttl") ttl_sec = std::clamp(std::stoi(next()), 60, 86400);
             else if (a == "--ca") ca_cert_path = next();
+            else if (a == "--node-id") bound_node_id = next();
+            else if (a == "--allow-reenroll") allow_reenroll = true;
+        }
+        if (allow_reenroll && bound_node_id.empty()) {
+            std::cerr << "Error: --allow-reenroll requires --node-id <ID> to prevent wildcard node hijacking.\n";
+            return 1;
         }
         mass::storage::Database db(db_path);
         if (!db.init_schema()) {
@@ -96,7 +106,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         const std::string tok = mass::crypto::generate_nonce_hex(16);
-        if (tok.empty() || !db.store_node_join_token(tok, ttl_sec)) {
+        if (tok.empty() || !db.store_node_join_token(tok, ttl_sec, bound_node_id, allow_reenroll)) {
             std::cerr << "Error: Failed to store node join token.\n";
             return 1;
         }
@@ -104,15 +114,19 @@ int main(int argc, char* argv[]) {
         const std::string ca_pem = read_file_str(ca_cert_path);
         if (!ca_pem.empty()) {
             if (auto fp = mass::crypto::cert_sha256_fingerprint_colon(ca_pem)) {
-                for (char c : *fp) {
-                    if (c != ':') ca_fp.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-                }
+                ca_fp = mass::crypto::normalize_sha256_hex(*fp);
             }
         }
-        std::string join_uri = "mass-join://" + master_ip + ":" + std::to_string(portal_port) + "/" + tok;
-        if (!ca_fp.empty()) join_uri += "/" + ca_fp;
-        std::cout << "Join Token URI (valid " << ttl_sec << "s, single-use):\n"
-                  << join_uri << "\n";
+        if (ca_fp.empty()) {
+            std::cerr << "Error: Unable to compute mandatory ca_sha256 from '" << ca_cert_path << "'.\n";
+            return 1;
+        }
+        const std::string join_uri =
+            "mass-join://" + master_ip + ":" + std::to_string(portal_port) + "/" + tok + "/" + ca_fp;
+        std::cout << "Join Token URI (valid " << ttl_sec << "s, single-use, CA-pinned";
+        if (!bound_node_id.empty()) std::cout << ", bound_node_id=" << bound_node_id;
+        if (allow_reenroll) std::cout << ", allow_reenroll=true";
+        std::cout << "):\n" << join_uri << "\n";
         return 0;
     }
 
@@ -123,7 +137,8 @@ int main(int argc, char* argv[]) {
         std::string out_dir;
         std::vector<std::string> extra_ips;
         std::vector<std::string> extra_dns;
-        int valid_days = 825;
+        int valid_days = 90;
+        bool unsafe_server_keygen = false;
 
         for (int i = arg_idx + 2; i < argc; ++i) {
             const std::string a = argv[i];
@@ -137,10 +152,23 @@ int main(int argc, char* argv[]) {
             else if (a == "--ca-key") ca_key_path = next();
             else if (a == "--out-dir") out_dir = next();
             else if (a == "--days") valid_days = std::stoi(next());
+            else if (a == "--unsafe-server-keygen") unsafe_server_keygen = true;
         }
 
-        if (node_id.empty()) {
-            std::cerr << "Error: --node-id is required.\n";
+        if (!unsafe_server_keygen) {
+            std::cerr << "Error: 'mass-cli node issue-cert' is disabled by default because server-side private key generation "
+                         "leaves node.key copies on Master.\n"
+                      << "Use CSR-based enrollment instead:\n"
+                      << "  1. On Master: mass-cli node join-token --node-id <ID> --ip <MASTER_IP>\n"
+                      << "  2. On Node  : mass_node --node-id <ID> --join \"<URI>\" --enroll-only\n"
+                      << "For air-gapped recovery only, pass --unsafe-server-keygen explicitly.\n";
+            return 1;
+        }
+
+        if (node_id.empty() || node_id == "." || node_id == ".." ||
+            node_id.find('/') != std::string::npos || node_id.find('\\') != std::string::npos ||
+            node_id.find("..") != std::string::npos) {
+            std::cerr << "Error: --node-id is required and must not contain path traversal segments.\n";
             print_usage();
             return 1;
         }
@@ -172,18 +200,21 @@ int main(int argc, char* argv[]) {
         }
 
         const std::filesystem::path out_base(out_dir);
+        std::string acl_err;
         if (!write_file_str(out_base / "ca.crt", ca_cert_pem, false) ||
             !write_file_str(out_base / "node.crt", issued.cert_pem, false) ||
-            !write_file_str(out_base / "node.key", issued.key_pem, true)) {
-            std::cerr << "Error: Failed to write certificate bundle into '" << out_dir << "'.\n";
+            !mass::crypto::write_private_key_file_restricted(out_base / "node.key", issued.key_pem, &acl_err)) {
+            std::cerr << "Error: Failed to write certificate bundle into '" << out_dir << "'"
+                      << (acl_err.empty() ? "" : (": " + acl_err)) << "\n";
             return 1;
         }
 
-        std::cout << "Issued dedicated mTLS node certificate:\n"
+        std::cout << "[WARNING] Issued certificate using --unsafe-server-keygen. Delete "
+                  << (out_base / "node.key").string() << " from Master immediately after copying to target node!\n"
                   << "  Node CN     : " << node_id << "\n"
+                  << "  Validity    : " << std::clamp(valid_days, 1, 180) << " days\n"
                   << "  SHA-256     : " << issued.fingerprint_sha256 << "\n"
-                  << "  Output Dir  : " << out_base.string() << "\n"
-                  << "Copy ONLY this node's {ca.crt, node.crt, node.key} to that host's backend/certs/ directory.\n";
+                  << "  Output Dir  : " << out_base.string() << "\n";
         return 0;
     }
 
@@ -207,7 +238,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             const std::string code = mass::crypto::generate_pair_code_6digit();
-            if (!db.store_pair_code(code, 60)) {
+            if (code.empty() || !db.store_pair_code(code, 60)) {
                 std::cerr << "Error: Failed to persist pair code.\n";
                 return 1;
             }

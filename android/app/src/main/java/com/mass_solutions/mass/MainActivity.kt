@@ -123,8 +123,12 @@ fun MassPortalApp() {
         onAuthorized: () -> Unit,
         onDenied: (String) -> Unit
     ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !isDeviceSecureNow()) {
-            onAuthorized()
+        if (!isDeviceSecureNow()) {
+            onDenied("Cihaz ekran kilidi (PIN/biyometri) ayarlı değil; güvenlik nedeniyle işlem reddedildi.")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            onDenied("Bu işlem için Android 9+ biyometrik/cihaz kimlik doğrulaması gereklidir.")
             return
         }
         val executor = ContextCompat.getMainExecutor(context)
@@ -193,6 +197,11 @@ fun MassPortalApp() {
     val browseJob = remember { AtomicReference<Job?>(null) }
     val browseEpoch = remember { AtomicLong(0L) }
     val consecutiveFetchFailures = remember { AtomicInteger(0) }
+    val fetchDevicesInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val fetchFleetInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val lanProbeInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val lastLanProbeMs = remember { AtomicLong(0L) }
+    val keyUnlockPromptInFlight = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val masterWakeWatchJob = remember { AtomicReference<Job?>(null) }
     var requestedNotifPerm by remember { mutableStateOf(false) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
@@ -254,7 +263,41 @@ fun MassPortalApp() {
     fun extractHostFromUrl(rawUrl: String): String =
         runCatching { URI(rawUrl.trim()).host.orEmpty() }.getOrDefault("")
 
-    fun markClusterOffline(clearBusy: Boolean = false) {
+    fun isKeystoreAuthExpired(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            if (cur is android.security.keystore.UserNotAuthenticatedException) return true
+            if (cur.javaClass.name.contains("UserNotAuthenticatedException")) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    fun handleKeystoreUnlockNeeded(onUnlocked: () -> Unit) {
+        val msg = if (tr) {
+            "Cihaz anahtarı kilitlendi (30 sn zaman aşımı). Kilit açılıyor — kalıcı çözüm için Ayarlar'dan bir kez yeniden eşleştirin."
+        } else {
+            "Device signing key locked (30s auth timeout). Unlocking — re-pair once in Settings for permanent background sync."
+        }
+        state = state.copy(lastSyncError = msg)
+        if (!keyUnlockPromptInFlight.compareAndSet(false, true)) return
+        authenticateWithBiometrics(
+            title = if (tr) "Mast Mesh Anahtarını Aç" else "Unlock Mast Mesh Key",
+            subtitle = if (tr) "Kalıcı senkronizasyon için bir kez yeniden eşleştirin" else "Re-pair once in Settings for uninterrupted sync",
+            onAuthorized = {
+                keyUnlockPromptInFlight.set(false)
+                state = state.copy(lastSyncError = null)
+                consecutiveFetchFailures.set(0)
+                onUnlocked()
+            },
+            onDenied = { err ->
+                keyUnlockPromptInFlight.set(false)
+                state = state.copy(lastSyncError = err)
+            }
+        )
+    }
+
+    fun markClusterOffline(clearBusy: Boolean = false, reason: String? = null) {
         val offlineDevices = state.devices.map { dev ->
             if (dev.status == NodeStatus.Offline && dev.cpuPercent == 0 && dev.gpuPercent == 0) {
                 dev
@@ -265,6 +308,7 @@ fun MassPortalApp() {
         state = state.copy(
             isConnected = false,
             devices = offlineDevices,
+            lastSyncError = reason ?: state.lastSyncError,
             isBusy = if (clearBusy) false else state.isBusy
         )
     }
@@ -275,22 +319,42 @@ fun MassPortalApp() {
         jsonBody: String? = null,
         cmdSigner: ((String) -> String)? = null
     ): ApiResponse {
+        val activeUrl = state.effectiveEndpoint
         return try {
-            MassApiClient.signedRequest(
-                baseUrl = state.effectiveEndpoint,
+            val res = MassApiClient.signedRequest(
+                baseUrl = activeUrl,
                 path = path,
                 method = method,
                 caCertPem = state.caCertPem,
                 jsonBody = jsonBody,
                 cmdSigner = cmdSigner
             )
+            // Keep nonce pool warm in background so tunnel calls take 1 RTT instead of 2
+            if (MassApiClient.countValidNonces(activeUrl) < 2) {
+                MassPortalSession.appScope.launch(Dispatchers.IO) {
+                    MassApiClient.prefetchNonces(activeUrl, state.caCertPem, targetCount = 5)
+                }
+            }
+            res
         } catch (e: IOException) {
             if (!state.usingRemoteRoute && state.remoteEndpoint.isNotBlank() &&
-                MassApiClient.quickProbe(state.remoteEndpoint, state.caCertPem, 2500)
+                MassApiClient.quickProbe(state.remoteEndpoint, state.caCertPem, 4000)
             ) {
                 state = state.copy(usingRemoteRoute = true)
                 MassApiClient.signedRequest(
                     baseUrl = state.remoteEndpoint,
+                    path = path,
+                    method = method,
+                    caCertPem = state.caCertPem,
+                    jsonBody = jsonBody,
+                    cmdSigner = cmdSigner
+                )
+            } else if (state.usingRemoteRoute &&
+                MassApiClient.quickProbe(state.apiEndpoint, state.caCertPem, 1800)
+            ) {
+                state = state.copy(usingRemoteRoute = false)
+                MassApiClient.signedRequest(
+                    baseUrl = state.apiEndpoint,
                     path = path,
                     method = method,
                     caCertPem = state.caCertPem,
@@ -777,7 +841,10 @@ fun MassPortalApp() {
                         )
                         val (pubPem, attChain) = MassKeystoreManager.generateAttestedKeyPairForPairing(
                             attestationChallenge = attNonce,
-                            requireUserAuth = isDeviceSecureNow()
+                            // Transport identity key stays hardware-backed in TEE/StrongBox without 30s lockouts
+                            // so live telemetry, health checks, and remote desktop never drop every 30s.
+                            // Destructive/mutating commands remain hardware-gated by BIOMETRIC_KEY_ALIAS.
+                            requireUserAuth = false
                         )
                         val payload = JSONObject().apply {
                             put("pair_code", intent.pairCode)
@@ -790,7 +857,8 @@ fun MassPortalApp() {
                         val res = MassApiClient.pairDeviceWithTofu(
                             baseUrl = state.effectiveEndpoint,
                             caCertPem = state.caCertPem,
-                            jsonBody = payload.toString()
+                            jsonBody = payload.toString(),
+                            expectedCaFingerprintSha256 = intent.expectedCaFingerprint
                         )
                         if (res.statusCode in 200..299) {
                             val updatedCa = res.pinnedCaCertPem?.takeIf { it.isNotBlank() } ?: state.caCertPem
@@ -847,7 +915,7 @@ fun MassPortalApp() {
                             masterWakeWatchJob.getAndSet(null)?.cancel()
                             val obj = JSONObject(res.body)
                             val remoteUrl = obj.optString("remote_url", "").trim()
-                            if (remoteUrl.startsWith("https://") && remoteUrl != state.remoteEndpoint) {
+                            if (state.remoteEndpoint.isBlank() && remoteUrl.startsWith("https://")) {
                                 PortalPrefs.saveRemoteEndpoint(context, remoteUrl)
                                 state = state.copy(remoteEndpoint = remoteUrl)
                             }
@@ -869,11 +937,7 @@ fun MassPortalApp() {
                             val quotaObj = obj.optJSONObject("quota")
                             val quotaTxt = if (quotaObj != null) {
                                 val used = quotaObj.optInt("used_nodes", 0)
-                                val baseNodes = quotaObj.optInt("base_nodes", 16).coerceAtLeast(16)
-                                val maxNodes = quotaObj.optInt("max_nodes", 0)
-                                val unlimited = quotaObj.optBoolean("unlimited", maxNodes <= 0)
-                                if (unlimited) "$used active · Unlimited (Base $baseNodes)"
-                                else "$used/$maxNodes nodes"
+                                "Nodes: $used"
                             } else "OK"
                             parseHealthFullAccess(res.body)?.let { fa ->
                                 if (!state.fullAccessSyncing && capturedSettingsEpoch == settingsMutationEpoch.get()) {
@@ -883,6 +947,7 @@ fun MassPortalApp() {
                             }
                             state = state.copy(
                                 isConnected = true,
+                                lastSyncError = null,
                                 masterWakePending = false,
                                 masterMacAddress = nextMasterMac,
                                 masterHostname = detectedMasterHost.ifBlank { state.masterHostname },
@@ -892,16 +957,26 @@ fun MassPortalApp() {
                             )
                             MassApiClient.prefetchNonces(state.effectiveEndpoint, state.caCertPem)
                         } else {
-                            markClusterOffline(clearBusy = true)
+                            val err = parseErrorMsg(res.body, "HTTP ${res.statusCode}")
+                            android.util.Log.w("MassSync", "CheckServerHealth failed: HTTP ${res.statusCode} $err")
+                            markClusterOffline(clearBusy = true, reason = "HTTP ${res.statusCode}: $err")
                         }
-                    }.onFailure {
-                        markClusterOffline(clearBusy = true)
+                    }.onFailure { e ->
+                        android.util.Log.w("MassSync", "CheckServerHealth exception: ${e.javaClass.simpleName}: ${e.message}")
+                        if (isKeystoreAuthExpired(e)) {
+                            state = state.copy(isBusy = false)
+                            handleKeystoreUnlockNeeded { dispatch(MassIntent.CheckServerHealth) }
+                        } else {
+                            markClusterOffline(clearBusy = true, reason = "${e.javaClass.simpleName}: ${e.message ?: "connection failed"}")
+                        }
                     }
                 }
             }
 
             is MassIntent.FetchDevices -> {
+                if (!fetchDevicesInFlight.compareAndSet(false, true)) return
                 scope.launch {
+                    try {
                     runCatching {
                         val res = signedWithFailover(
                             path = "/v1/nodes",
@@ -982,6 +1057,7 @@ fun MassPortalApp() {
                                 cpuHistory = nextCpuHist,
                                 gpuHistory = nextGpuHist,
                                 isConnected = true,
+                                lastSyncError = null,
                                 masterWakePending = false,
                                 masterMacAddress = nextMasterMac,
                                 masterHostname = nextMasterHost,
@@ -989,13 +1065,27 @@ fun MassPortalApp() {
                                 selectedNodeId = state.selectedNodeId.ifBlank { nodes.firstOrNull()?.id ?: "" },
                                 filesNodeId = state.filesNodeId.ifBlank { firstOnline }
                             )
-                        } else if (consecutiveFetchFailures.incrementAndGet() >= 2) {
-                            markClusterOffline()
+                        } else {
+                            val err = parseErrorMsg(res.body, "HTTP ${res.statusCode}")
+                            android.util.Log.w("MassSync", "FetchDevices failed: HTTP ${res.statusCode} $err")
+                            val maxFails = if (state.usingRemoteRoute) 4 else 3
+                            if (consecutiveFetchFailures.incrementAndGet() >= maxFails) {
+                                markClusterOffline(reason = "HTTP ${res.statusCode}: $err")
+                            }
                         }
-                    }.onFailure {
-                        if (consecutiveFetchFailures.incrementAndGet() >= 2) {
-                            markClusterOffline()
+                    }.onFailure { e ->
+                        android.util.Log.w("MassSync", "FetchDevices exception: ${e.javaClass.simpleName}: ${e.message}")
+                        if (isKeystoreAuthExpired(e)) {
+                            handleKeystoreUnlockNeeded { dispatch(MassIntent.FetchDevices) }
+                        } else {
+                            val maxFails = if (state.usingRemoteRoute) 4 else 3
+                            if (consecutiveFetchFailures.incrementAndGet() >= maxFails) {
+                                markClusterOffline(reason = "${e.javaClass.simpleName}: ${e.message ?: "connection failed"}")
+                            }
                         }
+                    }
+                    } finally {
+                        fetchDevicesInFlight.set(false)
                     }
                 }
             }
@@ -2115,6 +2205,81 @@ fun MassPortalApp() {
                     }
                 }
             }
+
+            is MassIntent.FetchFleetStatus -> {
+                if (!state.isDevicePaired) return
+                if (!fetchFleetInFlight.compareAndSet(false, true)) return
+                MassPortalSession.appScope.launch {
+                    try {
+                        runCatching {
+                            val res = signedWithFailover("/v1/fleet/status", "GET")
+                            if (res.statusCode in 200..299) {
+                                val obj = JSONObject(res.body)
+                                val nowEp = obj.optLong("now_epoch", System.currentTimeMillis() / 1000L)
+                                val ppArr = obj.optJSONArray("pending_power") ?: JSONArray()
+                                val ppList = buildList {
+                                    for (i in 0 until ppArr.length()) {
+                                        val o = ppArr.optJSONObject(i) ?: continue
+                                        add(
+                                            PendingPowerItem(
+                                                id = o.optLong("id", 0L),
+                                                nodeId = o.optString("node_id", ""),
+                                                mode = o.optString("mode", "shutdown"),
+                                                executeAtEpoch = o.optLong("execute_at_epoch", o.optLong("execute_at", 0L)),
+                                                approvedBy = o.optString("approved_by", ""),
+                                                status = o.optString("status", "scheduled")
+                                            )
+                                        )
+                                    }
+                                }
+                                val alArr = obj.optJSONArray("alerts") ?: JSONArray()
+                                val alList = buildList {
+                                    for (i in 0 until alArr.length()) {
+                                        val o = alArr.optJSONObject(i) ?: continue
+                                        add(
+                                            FleetAlertItem(
+                                                id = o.optLong("id", 0L),
+                                                nodeId = o.optString("node_id", ""),
+                                                severity = o.optString("severity", "warn"),
+                                                metric = o.optString("metric", ""),
+                                                message = o.optString("message", ""),
+                                                createdAt = o.optString("created_at", "")
+                                            )
+                                        )
+                                    }
+                                }
+                                state = state.copy(
+                                    pendingPowerActions = ppList,
+                                    fleetAlerts = alList,
+                                    serverNowEpoch = nowEp
+                                )
+                            }
+                        }
+                    } finally {
+                        fetchFleetInFlight.set(false)
+                    }
+                }
+            }
+
+            is MassIntent.CancelPendingPower -> {
+                MassPortalSession.appScope.launch {
+                    runCatching {
+                        val payload = JSONObject().apply {
+                            put("id", intent.id)
+                            put("node_id", intent.nodeId)
+                        }.toString()
+                        val res = signedWithFailover("/v1/fleet/pending-power/cancel", "POST", jsonBody = payload)
+                        if (res.statusCode in 200..299) {
+                            showToast(if (tr) "Zamanlı güç işlemi iptal edildi: ${intent.nodeId}" else "Scheduled power cancelled: ${intent.nodeId}")
+                            dispatch(MassIntent.FetchFleetStatus)
+                        } else {
+                            showToast(parseErrorMsg(res.body, "HTTP ${res.statusCode}"))
+                        }
+                    }.onFailure { e ->
+                        showToast(e.message ?: (if (tr) "İptal hatası" else "Cancel failed"))
+                    }
+                }
+            }
         }
     }
 
@@ -2126,6 +2291,7 @@ fun MassPortalApp() {
             dispatch(MassIntent.ScanLocalAiModels)
             dispatch(MassIntent.FetchPortalSettings)
             dispatch(MassIntent.FetchPendingApprovals)
+            dispatch(MassIntent.FetchFleetStatus)
         }
     }
 
@@ -2149,16 +2315,32 @@ fun MassPortalApp() {
         }
     }
 
-    // Canlı telemetri döngüsü (3 sn) ve Wi-Fi dönüş kontrolü
+    // Uyarlamalı canlı telemetri döngüsü (LAN 3 sn / Tünel 6.5 sn) ve arka planda Wi-Fi dönüş kontrolü (30 sn)
     LaunchedEffect(state.isDevicePaired, state.currentScreen) {
         if (!state.isDevicePaired) return@LaunchedEffect
+        var tick = 0
         while (isActive) {
-            delay(3000L)
-            if (state.usingRemoteRoute && MassApiClient.quickProbe(state.apiEndpoint, state.caCertPem, 1200)) {
-                state = state.copy(usingRemoteRoute = false)
+            delay(if (state.usingRemoteRoute) 6500L else 3000L)
+            tick++
+            val nowMs = System.currentTimeMillis()
+            if (state.usingRemoteRoute && nowMs - lastLanProbeMs.get() >= 30_000L && lanProbeInFlight.compareAndSet(false, true)) {
+                lastLanProbeMs.set(nowMs)
+                MassPortalSession.appScope.launch(Dispatchers.IO) {
+                    try {
+                        if (MassApiClient.quickProbe(state.apiEndpoint, state.caCertPem, 1200)) {
+                            state = state.copy(usingRemoteRoute = false)
+                        }
+                    } finally {
+                        lanProbeInFlight.set(false)
+                    }
+                }
             }
             if (state.currentScreen == Screen.Dashboard) {
                 dispatch(MassIntent.FetchDevices)
+                val fleetEvery = if (state.usingRemoteRoute) 3 else 4
+                if (tick % fleetEvery == 0) {
+                    dispatch(MassIntent.FetchFleetStatus)
+                }
             }
         }
     }
@@ -2196,12 +2378,12 @@ fun MassPortalApp() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "MASS",
+                            text = "MAST MESH",
                             style = PortalTypography.brandTitle,
                             color = PortalPalette.TextPrimary
                         )
                         Text(
-                            text = stringResource(R.string.mass_version_short),
+                            text = "${stringResource(R.string.mass_version_short)} · ${if (state.usingRemoteRoute) "TUNNEL" else "LAN"}",
                             style = PortalTypography.monoCaption,
                             color = PortalPalette.TextSecondary
                         )
@@ -2274,9 +2456,9 @@ private fun FlatMatteBottomBar(
     val tr = isTurkish()
     val haptic = LocalHapticFeedback.current
     val tabs = remember(tr, pendingApprovalCount) {
-        val siLabel = if (pendingApprovalCount > 0) "SI ($pendingApprovalCount)" else "SI"
+        val siLabel = if (pendingApprovalCount > 0) "SI Mesh ($pendingApprovalCount)" else "SI Mesh"
         listOf(
-            Screen.Dashboard to (if (tr) "Özet" else "Nodes"),
+            Screen.Dashboard to (if (tr) "Filo" else "Fleet"),
             Screen.Files to (if (tr) "Dosya" else "Files"),
             Screen.Console to (if (tr) "Terminal" else "Console"),
             Screen.SsaAgent to siLabel,
@@ -2400,7 +2582,7 @@ private fun postMassAlertNotification(context: Context, notifId: Int, title: Str
     }
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        val ch = NotificationChannel("mass_alerts", "MASS Alerts", NotificationManager.IMPORTANCE_HIGH)
+        val ch = NotificationChannel("mass_alerts", "Mast Operation Mesh Alerts", NotificationManager.IMPORTANCE_HIGH)
         nm.createNotificationChannel(ch)
     }
     val n = NotificationCompat.Builder(context, "mass_alerts")

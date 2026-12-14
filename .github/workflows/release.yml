@@ -14,7 +14,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows-x64:
@@ -203,8 +203,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
           if [ -n "${MASS_KEYSTORE_B64}" ]; then
+            umask 077
             KS_FILE="${RUNNER_TEMP}/mass-release.keystore"
+            trap 'rm -f "${KS_FILE}"' EXIT
             printf '%s' "${MASS_KEYSTORE_B64}" | base64 -d > "${KS_FILE}"
+            chmod 600 "${KS_FILE}"
             export MASS_KEYSTORE_FILE="${KS_FILE}"
             ./gradlew --no-daemon assembleRelease
             rm -f "${KS_FILE}"
@@ -220,6 +223,8 @@ jobs:
 
   publish-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs: [ build-windows-x64, build-linux-x64, build-linux-arm64, build-android ]
     if: >-
       always() &&
@@ -237,6 +242,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
+          MASS_RELEASE_SIGNING_KEY_B64: ${{ secrets.MASS_RELEASE_SIGNING_KEY_B64 }}
         run: |
           VER="$(tr -d ' \t\r\n' < backend/VERSION)"
           SHORT_VER="${VER%.*}"
@@ -265,6 +271,15 @@ jobs:
           fi
 
           (cd "${REL}" && sha256sum $(LC_ALL=C ls -1 | sort) > SHA256SUMS.txt)
+          if [ -n "${MASS_RELEASE_SIGNING_KEY_B64:-}" ]; then
+            umask 077
+            SIGN_KEY="${RUNNER_TEMP}/release-ed25519.pem"
+            trap 'rm -f "${SIGN_KEY}"' EXIT
+            printf '%s' "${MASS_RELEASE_SIGNING_KEY_B64}" | base64 -d > "${SIGN_KEY}"
+            chmod 600 "${SIGN_KEY}"
+            openssl pkeyutl -sign -inkey "${SIGN_KEY}" -rawin -in "${REL}/SHA256SUMS.txt" -out "${REL}/SHA256SUMS.txt.sig"
+            rm -f "${SIGN_KEY}"
+          fi
 
           python3 - "${VER}" "${TAG}" "${REPO}" "${REL}" <<'PYEOF'
           import datetime, hashlib, json, os, re, sys

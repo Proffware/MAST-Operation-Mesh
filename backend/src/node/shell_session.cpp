@@ -223,7 +223,14 @@ bool ShellSession::parse_allowlisted_argv(
         return false;
     }
 
-    const std::string exe_name = std::filesystem::path(out_argv[0]).filename().string();
+    // Reject path-qualified executables so attackers cannot run /tmp/<allowlisted_name>
+    if (out_argv[0].find('/') != std::string::npos ||
+        out_argv[0].find('\\') != std::string::npos ||
+        out_argv[0].find(':') != std::string::npos) {
+        out_error = "Path-qualified executable '" + out_argv[0] + "' is forbidden under --shell-allowlist";
+        return false;
+    }
+    const std::string exe_name = out_argv[0];
     std::string exe_low = exe_name;
     for (char& ch : exe_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
@@ -335,12 +342,22 @@ ShellExecResult ShellSession::execute(
         for (std::size_t i = 0; i < direct_argv.size(); ++i) {
             if (i > 0) cmd_line.push_back(' ');
             const auto& arg = direct_argv[i];
-            if (arg.find_first_of(" \t\"") != std::string::npos) {
+            if (arg.empty() || arg.find_first_of(" \t\"") != std::string::npos) {
                 cmd_line.push_back('"');
+                std::size_t bs = 0;
                 for (char ch : arg) {
-                    if (ch == '"') cmd_line += "\\\"";
-                    else cmd_line.push_back(ch);
+                    if (ch == '\\') {
+                        ++bs;
+                    } else if (ch == '"') {
+                        cmd_line.append(bs * 2 + 1, '\\');
+                        cmd_line.push_back('"');
+                        bs = 0;
+                    } else {
+                        if (bs > 0) { cmd_line.append(bs, '\\'); bs = 0; }
+                        cmd_line.push_back(ch);
+                    }
                 }
+                if (bs > 0) cmd_line.append(bs * 2, '\\');
                 cmd_line.push_back('"');
             } else {
                 cmd_line += arg;
@@ -375,10 +392,13 @@ ShellExecResult ShellSession::execute(
     }
 
     std::string raw_output;
+    constexpr std::size_t kMaxShellOutput = 4 * 1024 * 1024;
     std::array<char, 4096> buf{};
     DWORD bytes_read = 0;
     while (ReadFile(hRead, buf.data(), static_cast<DWORD>(buf.size()), &bytes_read, nullptr) && bytes_read > 0) {
-        raw_output.append(buf.data(), bytes_read);
+        if (raw_output.size() < kMaxShellOutput) {
+            raw_output.append(buf.data(), std::min<std::size_t>(bytes_read, kMaxShellOutput - raw_output.size()));
+        }
     }
     CloseHandle(hRead);
 
@@ -471,10 +491,13 @@ ShellExecResult ShellSession::execute(
     close(stdin_pipe[1]);
 
     std::string raw_output;
+    constexpr std::size_t kMaxShellOutput = 4 * 1024 * 1024;
     std::array<char, 4096> buf{};
     ssize_t n = 0;
     while ((n = read(stdout_pipe[0], buf.data(), buf.size())) > 0) {
-        raw_output.append(buf.data(), static_cast<std::size_t>(n));
+        if (raw_output.size() < kMaxShellOutput) {
+            raw_output.append(buf.data(), std::min<std::size_t>(static_cast<std::size_t>(n), kMaxShellOutput - raw_output.size()));
+        }
     }
     close(stdout_pipe[0]);
 

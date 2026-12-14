@@ -118,6 +118,35 @@ fun SsaScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // V7 SI Mesh policy mode badge (always visible)
+            val policyLabel = when {
+                state.safeModeEnabled -> if (tr) "Salt Okunur" else "Strict"
+                state.fullAccessEnabled -> if (tr) "Otonom" else "Autonomous"
+                else -> if (tr) "Hibrit" else "Hybrid"
+            }
+            val policyBorder = when {
+                state.fullAccessEnabled && !state.safeModeEnabled -> PortalPalette.StatusOffline
+                else -> PortalPalette.Hairline
+            }
+            val policyTextColor = when {
+                state.fullAccessEnabled && !state.safeModeEnabled -> PortalPalette.StatusOffline
+                else -> PortalPalette.TextPrimary
+            }
+            Box(
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(PortalPalette.SurfaceCard)
+                    .border(0.75.dp, policyBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = policyLabel,
+                    style = PortalTypography.monoCaption,
+                    color = policyTextColor,
+                    maxLines = 1
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -510,7 +539,7 @@ fun SsaScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = "MASS SI",
+                                text = "SI Mesh",
                                 style = PortalTypography.brandTitle,
                                 color = PortalPalette.TextPrimary
                             )

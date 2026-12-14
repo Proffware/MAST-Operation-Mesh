@@ -457,6 +457,8 @@ object SecurityGuard {
 
 object PortalPrefs {
     private const val PREF_NAME = "mass_portal_prefs"
+    private const val PREF_KEY_ALIAS = "mass_portal_prefs_aes256_gcm"
+    private const val ENC_PREFIX = "ksgcm_v1:"
     private const val KEY_ENDPOINT = "api_endpoint"
     private const val KEY_REMOTE_ENDPOINT = "remote_api_endpoint"
     private const val KEY_CA_PEM = "ca_cert_pem"
@@ -469,6 +471,50 @@ object PortalPrefs {
     private const val KEY_CF_ACCESS_ID = "cf_access_client_id"
     private const val KEY_CF_ACCESS_SECRET = "cf_access_client_secret"
 
+    private fun getOrCreatePrefsKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(PREF_KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            PREF_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    private fun encryptSensitive(plain: String): String {
+        if (plain.isEmpty()) return ""
+        return runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreatePrefsKey())
+            val iv = cipher.iv
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + ct.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(ct, 0, combined, iv.size, ct.size)
+            ENC_PREFIX + Base64.getEncoder().encodeToString(combined)
+        }.getOrElse { plain }
+    }
+
+    private fun decryptSensitive(stored: String): String {
+        if (stored.isEmpty()) return ""
+        if (!stored.startsWith(ENC_PREFIX)) return stored // Legacy plaintext migration compatibility
+        return runCatching {
+            val raw = Base64.getDecoder().decode(stored.removePrefix(ENC_PREFIX))
+            if (raw.size <= 12) return ""
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreatePrefsKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
     fun loadEndpoint(ctx: Context): String =
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_ENDPOINT, "https://192.168.1.109:6277") ?: "https://192.168.1.109:6277"
@@ -478,8 +524,10 @@ object PortalPrefs {
             .getString(KEY_REMOTE_ENDPOINT, "") ?: ""
 
     fun loadCaPem(ctx: Context): String =
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CA_PEM, "") ?: ""
+        decryptSensitive(
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CA_PEM, "") ?: ""
+        )
 
     fun loadPaired(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -498,7 +546,9 @@ object PortalPrefs {
     }
 
     fun saveCaPem(ctx: Context, value: String) {
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().putString(KEY_CA_PEM, value).apply()
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_CA_PEM, encryptSensitive(value))
+            .apply()
     }
 
     fun savePaired(ctx: Context, paired: Boolean) {
@@ -542,17 +592,21 @@ object PortalPrefs {
     }
 
     fun loadCfAccessClientId(ctx: Context): String =
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CF_ACCESS_ID, "") ?: ""
+        decryptSensitive(
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CF_ACCESS_ID, "") ?: ""
+        )
 
     fun loadCfAccessClientSecret(ctx: Context): String =
-        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_CF_ACCESS_SECRET, "") ?: ""
+        decryptSensitive(
+            ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CF_ACCESS_SECRET, "") ?: ""
+        )
 
     fun saveCfAccessCredentials(ctx: Context, clientId: String, clientSecret: String) {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
-            .putString(KEY_CF_ACCESS_ID, clientId.trim())
-            .putString(KEY_CF_ACCESS_SECRET, clientSecret.trim())
+            .putString(KEY_CF_ACCESS_ID, encryptSensitive(clientId.trim()))
+            .putString(KEY_CF_ACCESS_SECRET, encryptSensitive(clientSecret.trim()))
             .apply()
     }
 }

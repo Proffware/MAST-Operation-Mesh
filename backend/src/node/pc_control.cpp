@@ -33,6 +33,8 @@ extern "C" char** environ;
 #endif
 
 #include "mass/pc_control.hpp"
+#include "mass/rmm.hpp"
+#include "mass/rmm_tools.hpp"
 #include "mass/crypto.hpp"
 #include "mass/raii.hpp"
 #include "mass/remote_desktop.hpp"
@@ -248,9 +250,12 @@ bool wildcard_match_ci(const std::string& text, const std::string& pattern) {
 
 bool is_sensitive_env_name(const std::string& name) {
     const std::string low = to_lower_ascii(name);
-    static constexpr std::array<const char*, 11> kSensitiveTokens = {
+    static constexpr std::array<const char*, 29> kSensitiveTokens = {
         "secret", "password", "passwd", "token", "apikey", "api_key",
-        "private_key", "priv_key", "credential", "auth_key", "access_key"
+        "private_key", "priv_key", "credential", "auth_key", "access_key",
+        "aws_", "azure_", "gcp_", "openai", "anthropic", "github_", "gitlab_",
+        "cookie", "session", "bearer", "jwt", "database_url", "connection_string",
+        "dsn", "signing_key", "master_key", "encryption_key", "webhook"
     };
     for (const char* tok : kSensitiveTokens) {
         if (low.find(tok) != std::string::npos) return true;
@@ -866,33 +871,7 @@ bool os_launch_process(
             &si,
             &pi)) {
         const DWORD last_err = GetLastError();
-        if (last_err == ERROR_FILE_NOT_FOUND ||
-            last_err == ERROR_PATH_NOT_FOUND ||
-            last_err == ERROR_BAD_EXE_FORMAT) {
-            const HRESULT com_hr = CoInitializeEx(
-                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            const std::wstring wexe = utf8_to_wide(exe_part);
-            SHELLEXECUTEINFOW sei{};
-            sei.cbSize = sizeof(sei);
-            sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-            sei.lpVerb = L"open";
-            sei.lpFile = wexe.c_str();
-            sei.lpParameters = params_only.empty() ? nullptr : params_only.c_str();
-            sei.lpDirectory = cwd_ptr;
-            sei.nShow = SW_SHOWNORMAL;
-            const BOOL se_ok = ShellExecuteExW(&sei);
-            const DWORD se_err = se_ok ? 0 : GetLastError();
-            if (se_ok) {
-                out_pid = sei.hProcess ? static_cast<std::uint64_t>(GetProcessId(sei.hProcess)) : 0ULL;
-                if (sei.hProcess) CloseHandle(sei.hProcess);
-                if (SUCCEEDED(com_hr)) CoUninitialize();
-                return true;
-            }
-            if (SUCCEEDED(com_hr)) CoUninitialize();
-            err_msg = "Launch failed (CreateProcessW error " + std::to_string(last_err) +
-                      ", ShellExecuteExW error " + std::to_string(se_err) + ")";
-            return false;
-        }
+        // Do NOT fall back to ShellExecuteExW("open") to prevent executing .bat/.cmd/.hta/URL handlers
         err_msg = "CreateProcessW failed (error " + std::to_string(last_err) + ")";
         return false;
     }
@@ -2841,6 +2820,15 @@ ActionResult handle_process_launch(const nlohmann::json& params) {
     if (command.empty()) {
         return make_invalid_request("process.launch", "Parameter 'command' is required");
     }
+    if (!get_shell_allowlist().empty()) {
+        return make_result(
+            "process.launch",
+            false,
+            1,
+            "Blocked process.launch under --shell-allowlist",
+            "",
+            "process.launch is disabled when --shell-allowlist is active");
+    }
 
     std::vector<std::string> args;
     if (params.contains("args") && !params["args"].is_null()) {
@@ -2949,7 +2937,9 @@ TimedShellResult execute_timed_shell_impl(
     const std::string& command,
     const std::string& cwd,
     int timeout_sec,
-    const std::string& shell_pref);
+    const std::string& shell_pref,
+    const std::vector<std::string>& explicit_direct_argv = {},
+    std::size_t max_output_bytes = 2 * 1024 * 1024);
 
 namespace {
 
@@ -2963,7 +2953,7 @@ ActionResult handle_shell_exec(const nlohmann::json& params) {
         !get_optional_string(params, "shell", shell_pref, err)) {
         return make_invalid_request("shell.exec", err);
     }
-    if (command.empty()) {
+    if (command.empty() && !params.contains("direct_argv")) {
         return make_invalid_request("shell.exec", "Parameter 'command' is required");
     }
 
@@ -2979,15 +2969,68 @@ ActionResult handle_shell_exec(const nlohmann::json& params) {
         timeout_sec = static_cast<int>(std::clamp<std::int64_t>(raw_to, 1, 300));
     }
 
+    std::size_t max_output_bytes = 2 * 1024 * 1024;
+    if (params.contains("max_output_bytes") && params["max_output_bytes"].is_number_unsigned()) {
+        const std::uint64_t raw_cap = params["max_output_bytes"].get<std::uint64_t>();
+        max_output_bytes = static_cast<std::size_t>(std::clamp<std::uint64_t>(raw_cap, 256, 2 * 1024 * 1024));
+    }
+
+    std::vector<std::string> direct_argv;
+    const bool ro_flag = params.value("read_only_shell_free", false);
+    if (ro_flag || params.contains("direct_argv")) {
+        if (!command.empty()) {
+            const auto ro = mass::rmm::parse_read_only_allowlisted_command(command);
+            if (!ro.allowed) {
+                return make_result(
+                    "shell.exec", false, 1,
+                    "Read-only shell-free validation failed", "",
+                    ro.reject_reason.empty() ? "Command rejected by strict read-only allowlist" : ro.reject_reason);
+            }
+            direct_argv = ro.argv;
+            timeout_sec = std::min(timeout_sec, ro.max_timeout_sec);
+            max_output_bytes = std::min(max_output_bytes, ro.max_output_bytes);
+        } else if (params["direct_argv"].is_array() && !params["direct_argv"].empty()) {
+            std::string joined;
+            for (const auto& item : params["direct_argv"]) {
+                if (!item.is_string() || item.get<std::string>().empty()) {
+                    return make_invalid_request("shell.exec", "direct_argv must contain non-empty strings");
+                }
+                if (!joined.empty()) joined.push_back(' ');
+                joined += item.get<std::string>();
+            }
+            const auto ro = mass::rmm::parse_read_only_allowlisted_command(joined);
+            if (!ro.allowed) {
+                return make_result(
+                    "shell.exec", false, 1,
+                    "Read-only shell-free validation failed", "",
+                    ro.reject_reason.empty() ? "direct_argv rejected by strict read-only allowlist" : ro.reject_reason);
+            }
+            direct_argv = ro.argv;
+            timeout_sec = std::min(timeout_sec, ro.max_timeout_sec);
+            max_output_bytes = std::min(max_output_bytes, ro.max_output_bytes);
+        }
+    } else if (!command.empty()) {
+        // Defense-in-depth: even if caller omitted direct_argv, auto-execute allowlisted read-only commands shell-free
+        const auto ro = mass::rmm::parse_read_only_allowlisted_command(command);
+        if (ro.allowed) {
+            direct_argv = ro.argv;
+            timeout_sec = std::min(timeout_sec, ro.max_timeout_sec);
+            max_output_bytes = std::min(max_output_bytes, ro.max_output_bytes);
+        }
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
-    const TimedShellResult sh = execute_timed_shell_impl(command, cwd, timeout_sec, shell_pref);
+    const TimedShellResult sh = execute_timed_shell_impl(
+        command, cwd, timeout_sec, shell_pref, direct_argv, max_output_bytes);
     const auto duration_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - t0).count();
+    const std::string out_capped = mass::rmm::truncate_command_output(sh.stdout_text, max_output_bytes);
+    const std::string err_capped = mass::rmm::truncate_command_output(sh.stderr_text, max_output_bytes);
     std::string primary_out;
-    if (!sh.stdout_text.empty() && !sh.stderr_text.empty()) {
-        primary_out = sh.stdout_text + "\n[stderr]\n" + sh.stderr_text;
+    if (!out_capped.empty() && !err_capped.empty()) {
+        primary_out = mass::rmm::truncate_command_output(out_capped + "\n[stderr]\n" + err_capped, max_output_bytes);
     } else {
-        primary_out = !sh.stdout_text.empty() ? sh.stdout_text : sh.stderr_text;
+        primary_out = !out_capped.empty() ? out_capped : err_capped;
     }
     std::string summary;
     if (sh.timed_out) {
@@ -3007,14 +3050,15 @@ ActionResult handle_shell_exec(const nlohmann::json& params) {
         sh.exit_code,
         summary,
         primary_out,
-        sh.error.empty() ? (!sh.ok && !sh.stderr_text.empty() ? sh.stderr_text : "") : sh.error,
+        sh.error.empty() ? (!sh.ok && !err_capped.empty() ? err_capped : "") : sh.error,
         {
-            {"stdout", sh.stdout_text},
-            {"stderr", sh.stderr_text},
+            {"stdout", out_capped},
+            {"stderr", err_capped},
             {"timed_out", sh.timed_out},
             {"exit_code", sh.exit_code},
             {"duration_ms", duration_ms},
-            {"cwd", sh.cwd}
+            {"cwd", sh.cwd},
+            {"shell_free_argv", !direct_argv.empty()}
         });
 }
 
@@ -3432,7 +3476,12 @@ ActionResult handle_files_search(const nlohmann::json& params) {
 
         nlohmann::json line_hits = nlohmann::json::array();
         if (!needle_low.empty()) {
-            if (!is_file || fsz > 8ULL * 1024ULL * 1024ULL) continue;
+            std::error_code sl_ec;
+            if (!is_file || fsz > 8ULL * 1024ULL * 1024ULL ||
+                fs::is_symlink(fs::symlink_status(it->path(), sl_ec)) ||
+                !is_path_allowed(it->path(), false)) {
+                continue;
+            }
             std::ifstream ifs(it->path(), std::ios::binary);
             if (!ifs.is_open()) continue;
             // Quick binary check on first 2048 bytes
@@ -3629,13 +3678,20 @@ ActionResult handle_files_edit(const nlohmann::json& params) {
 
     std::string updated;
     updated.reserve(content.size() + 64);
+    constexpr std::size_t kMaxEditedBytes = 32ULL * 1024ULL * 1024ULL;
     std::size_t replaced = 0;
     std::size_t cursor = 0;
     while (cursor < content.size()) {
         const std::size_t hit = content.find(find_str, cursor);
         if (hit == std::string::npos || (!replace_all && replaced >= 1)) {
+            if (updated.size() + (content.size() - cursor) > kMaxEditedBytes) {
+                return make_result("files.edit", false, 1, "Edited file exceeds 32 MB safety limit", "", "Output size limit exceeded");
+            }
             updated.append(content, cursor, std::string::npos);
             break;
+        }
+        if (updated.size() + (hit - cursor) + replace_str.size() > kMaxEditedBytes) {
+            return make_result("files.edit", false, 1, "Edited file exceeds 32 MB safety limit", "", "Output size limit exceeded");
         }
         updated.append(content, cursor, hit - cursor);
         updated.append(replace_str);
@@ -4606,6 +4662,19 @@ ActionResult handle_network_http_check(const nlohmann::json& params) {
     if (low.rfind("http://", 0) != 0 && low.rfind("https://", 0) != 0) {
         return make_invalid_request("network.http_check", "Parameter 'url' must start with http:// or https://");
     }
+    // SSRF guard: ignore caller-supplied allow_private on ReadOnly network.http_check;
+    // unconditionally block cloud metadata (169.254.169.254), loopback, RFC1918, and plaintext http://
+    const auto uv = mass::rmm::validate_outbound_url(url, false, true);
+    if (!uv.allowed) {
+        return make_result(
+            "network.http_check",
+            false,
+            1,
+            "Blocked unsafe URL (SSRF guard): " + uv.error,
+            "",
+            uv.error,
+            {{"url", url}, {"ssrf_blocked", true}});
+    }
     const auto scheme_end = url.find("://") + 3;
     const auto path_pos = url.find('/', scheme_end);
     const std::string origin = (path_pos == std::string::npos) ? url : url.substr(0, path_pos);
@@ -4617,7 +4686,7 @@ ActionResult handle_network_http_check(const nlohmann::json& params) {
     httplib::Client cli(origin);
     cli.set_connection_timeout(timeout_sec, 0);
     cli.set_read_timeout(timeout_sec, 0);
-    cli.set_follow_location(true);
+    cli.set_follow_location(false); // Prevent 302 redirect-to-metadata SSRF bypass
     cli.enable_server_certificate_verification(true);
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -4791,6 +4860,12 @@ bool fetch_http_body(
     std::string& out_body,
     bool& out_truncated,
     std::string& out_err) {
+    // Strict SSRF guard for web.fetch / web.read_html: HTTPS public hosts only, zero redirects
+    const auto uv = mass::rmm::validate_outbound_url(url, false, true);
+    if (!uv.allowed) {
+        out_err = "SSRF guard blocked URL: " + uv.error;
+        return false;
+    }
     std::string origin;
     std::string path_q;
     if (!parse_http_url_parts(url, origin, path_q, out_err)) {
@@ -4799,7 +4874,7 @@ bool fetch_http_body(
     httplib::Client cli(origin);
     cli.set_connection_timeout(timeout_sec, 0);
     cli.set_read_timeout(timeout_sec, 0);
-    cli.set_follow_location(true);
+    cli.set_follow_location(false); // Prevent redirect-to-internal SSRF bypass
     cli.enable_server_certificate_verification(true);
     httplib::Headers hdrs = {
         {"User-Agent", "MASS-SI/5.0 (compatible)"},
@@ -5647,7 +5722,7 @@ ActionResult dispatch_action(const nlohmann::json& request) {
     if (action == "files.search") return handle_files_search(params);
     if (action == "files.hash") return handle_files_hash(params);
     if (action == "files.tail") return handle_files_tail(params);
-    if (action == "files.move") return handle_files_move(params);
+    if (action == "files.move" || action == "files.rename") return handle_files_move(params);
     if (action == "files.copy") return handle_files_copy(params);
     if (action == "files.delete") return handle_files_delete(params);
     if (action == "files.mkdir") return handle_files_mkdir(params);
@@ -5684,6 +5759,10 @@ ActionResult dispatch_action(const nlohmann::json& request) {
 
     if (action == "shell.exec") return handle_shell_exec(params);
 
+    if (auto rmm_res = dispatch_rmm_action(action, params)) {
+        return *rmm_res;
+    }
+
     return make_invalid_request(action, "Unknown action: '" + action + "'");
 }
 
@@ -5708,18 +5787,8 @@ fs::path utf8_to_path(const std::string& utf8) {
 #endif
     }
 #ifdef _WIN32
-    std::wstring w = utf8_to_wide(expanded);
-    if (w.find(L'%') != std::wstring::npos) {
-        const DWORD needed = ExpandEnvironmentStringsW(w.c_str(), nullptr, 0);
-        if (needed > 0 && needed < 32768) {
-            std::wstring env_buf(needed, L'\0');
-            if (ExpandEnvironmentStringsW(w.c_str(), env_buf.data(), needed) > 0) {
-                while (!env_buf.empty() && env_buf.back() == L'\0') env_buf.pop_back();
-                if (!env_buf.empty()) w = std::move(env_buf);
-            }
-        }
-    }
-    return fs::path(w);
+    // Do NOT call ExpandEnvironmentStringsW on untrusted path inputs (prevents %SECRET% exfiltration via files.stat)
+    return fs::path(utf8_to_wide(expanded));
 #else
     return fs::path(expanded);
 #endif
@@ -5916,19 +5985,31 @@ std::vector<std::string> get_shell_allowlist() {
 }
 
 bool is_path_allowed(const fs::path& candidate, bool write_or_delete) {
+    (void)write_or_delete;
     if (candidate.empty()) return false;
+    const std::string raw_utf8 = path_to_utf8(candidate);
+#ifdef _WIN32
+    // Reject Windows Alternate Data Streams (e.g. node.key::$DATA) where ':' appears after drive letter
+    const std::size_t colon_pos = raw_utf8.find(':', (raw_utf8.size() >= 2 && raw_utf8[1] == ':') ? 2 : 0);
+    if (colon_pos != std::string::npos) return false;
+#endif
     std::error_code ec;
-    fs::path abs_cand = candidate.is_absolute() ? candidate : fs::absolute(candidate, ec);
-    if (ec) abs_cand = candidate;
+    fs::path abs_cand = fs::weakly_canonical(candidate, ec);
+    if (ec || abs_cand.empty()) {
+        ec.clear();
+        abs_cand = candidate.is_absolute() ? candidate : fs::absolute(candidate, ec);
+        if (ec) return false;
+    }
     abs_cand = abs_cand.lexically_normal();
 
-    if (write_or_delete) {
-        const std::string fname = to_lower_ascii(path_to_utf8(abs_cand.filename()));
-        if (fname == "ca.key" || fname == "master.key" || fname == "node.key" ||
-            fname == "vendor_priv.pem" || fname == "license.mass" ||
-            fname == "mass_state.db" || fname == "mass_state.db-wal" || fname == "mass_state.db-shm") {
-            return false;
-        }
+    // Protect sensitive private keys, secrets, tokens, and state databases on BOTH read AND write/delete
+    std::string fname = to_lower_ascii(path_to_utf8(abs_cand.filename()));
+    while (!fname.empty() && (fname.back() == '.' || fname.back() == ' ')) fname.pop_back();
+    if (fname == "ca.key" || fname == "master.key" || fname == "node.key" || fname == "ide.key" ||
+        fname == "vendor_priv.pem" || fname == "license.mass" ||
+        fname == "mass_secrets.key" || fname == "webui_token.txt" ||
+        fname == "mass_state.db" || fname == "mass_state.db-wal" || fname == "mass_state.db-shm") {
+        return false;
     }
 
     std::vector<std::string> roots;
@@ -6546,10 +6627,13 @@ TimedShellResult execute_timed_shell_impl(
     const std::string& command,
     const std::string& cwd,
     int timeout_sec,
-    const std::string& shell_pref) {
+    const std::string& shell_pref,
+    const std::vector<std::string>& explicit_direct_argv,
+    std::size_t max_output_bytes) {
     (void)shell_pref;
     TimedShellResult res;
-    timeout_sec = std::clamp(timeout_sec, 1, 300);
+    timeout_sec = std::clamp(timeout_sec, 1, 600);
+    const std::size_t capture_cap = std::clamp<std::size_t>(max_output_bytes, 256, 2 * 1024 * 1024);
 
     std::error_code ec;
     fs::path effective_cwd;
@@ -6573,7 +6657,7 @@ TimedShellResult execute_timed_shell_impl(
     res.cwd = path_to_utf8(effective_cwd);
 
 #ifdef _WIN32
-    constexpr std::size_t kMaxCaptureBytes = 2 * 1024 * 1024;
+    const std::size_t kMaxCaptureBytes = capture_cap;
 
     struct TempScriptGuard {
         fs::path path;
@@ -6596,13 +6680,15 @@ TimedShellResult execute_timed_shell_impl(
         allowlist = g_shell_allowlist;
         allow_interp = g_shell_allow_interpreters;
     }
-    std::vector<std::string> direct_argv;
+    std::vector<std::string> direct_argv = explicit_direct_argv;
     if (!allowlist.empty()) {
         std::string parse_err;
-        if (!ShellSession::parse_allowlisted_argv(command, allowlist, direct_argv, parse_err, allow_interp)) {
+        std::vector<std::string> checked_argv;
+        if (!ShellSession::parse_allowlisted_argv(command, allowlist, checked_argv, parse_err, allow_interp)) {
             res.error = parse_err;
             return res;
         }
+        direct_argv = std::move(checked_argv);
     }
 
     const bool looks_like_ps =
@@ -6843,7 +6929,7 @@ TimedShellResult execute_timed_shell_impl(
     }
     return res;
 #else
-    constexpr std::size_t kMaxCaptureBytes = 2 * 1024 * 1024;
+    const std::size_t kMaxCaptureBytes = capture_cap;
 
     std::vector<std::string> allowlist;
     bool allow_interp = false;
@@ -6852,14 +6938,16 @@ TimedShellResult execute_timed_shell_impl(
         allowlist = g_shell_allowlist;
         allow_interp = g_shell_allow_interpreters;
     }
-    std::vector<std::string> direct_argv;
+    std::vector<std::string> direct_argv = explicit_direct_argv;
     if (!allowlist.empty()) {
         std::string parse_err;
-        if (!ShellSession::parse_allowlisted_argv(command, allowlist, direct_argv, parse_err, allow_interp) ||
-            direct_argv.empty()) {
+        std::vector<std::string> checked_argv;
+        if (!ShellSession::parse_allowlisted_argv(command, allowlist, checked_argv, parse_err, allow_interp) ||
+            checked_argv.empty()) {
             res.error = parse_err.empty() ? "Command rejected by --shell-allowlist" : parse_err;
             return res;
         }
+        direct_argv = std::move(checked_argv);
     }
 
     int out_pipe[2]{-1, -1};

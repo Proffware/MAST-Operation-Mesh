@@ -91,7 +91,7 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (tr) "Sistem Özeti" else "System Overview",
+                        text = if (tr) "Filo Operasyonları" else "Fleet Operations",
                         style = PortalTypography.pageTitle,
                         color = PortalPalette.TextPrimary
                     )
@@ -118,6 +118,16 @@ fun DashboardScreen(
                             style = PortalTypography.monoCaption,
                             color = PortalPalette.TextSecondary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!state.lastSyncError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = state.lastSyncError,
+                            style = PortalTypography.monoCaption,
+                            color = PortalPalette.StatusDegraded,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -149,6 +159,98 @@ fun DashboardScreen(
                             text = if (tr) "Yenile" else "Sync",
                             style = PortalTypography.monoMetric
                         )
+                    }
+                }
+            }
+        }
+
+        if (state.pendingPowerActions.isNotEmpty()) {
+            item {
+                val nowEp = if (state.serverNowEpoch > 0L) state.serverNowEpoch else (System.currentTimeMillis() / 1000L)
+                MatteCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, PortalPalette.StatusOffline, RoundedCornerShape(12.dp))
+                ) {
+                    Text(
+                        text = if (tr) "ZAMANLI GÜÇ İŞLEMLERİ" else "SCHEDULED POWER ACTIONS",
+                        style = PortalTypography.sectionOverline,
+                        color = PortalPalette.StatusOffline
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    state.pendingPowerActions.forEach { pp ->
+                        val rem = (pp.executeAtEpoch - nowEp).coerceAtLeast(0L)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${pp.mode.uppercase(Locale.ROOT)} · ${pp.nodeId}",
+                                    style = PortalTypography.monoMetric,
+                                    color = PortalPalette.TextPrimary
+                                )
+                                Text(
+                                    text = if (tr) "Kalan: ${rem} sn" else "Remaining: ${rem}s",
+                                    style = PortalTypography.monoCaption,
+                                    color = PortalPalette.StatusDegraded
+                                )
+                            }
+                            MatteButton(
+                                onClick = { onIntent(MassIntent.CancelPendingPower(pp.id, pp.nodeId)) },
+                                containerColor = PortalPalette.Accent,
+                                contentColor = PortalPalette.Background,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (tr) "İptal" else "Cancel",
+                                    style = PortalTypography.monoMetric
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.fleetAlerts.isNotEmpty()) {
+            item {
+                MatteCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = if (tr) "AÇIK FİLO UYARILARI (${state.fleetAlerts.size})" else "OPEN FLEET ALERTS (${state.fleetAlerts.size})",
+                        style = PortalTypography.sectionOverline,
+                        color = PortalPalette.StatusDegraded
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    state.fleetAlerts.take(4).forEach { al ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${al.nodeId} · ${al.message.ifBlank { al.metric }}",
+                                style = PortalTypography.monoCaption,
+                                color = PortalPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = al.severity.uppercase(Locale.ROOT),
+                                style = PortalTypography.monoCaption,
+                                color = if (al.severity.equals("critical", ignoreCase = true)) {
+                                    PortalPalette.StatusOffline
+                                } else {
+                                    PortalPalette.StatusDegraded
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -855,9 +957,9 @@ private fun DeviceCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (tr) {
-                            "Bu cihazı MASS listesinden silmek istediğinize emin misiniz? Not: Bilgisayarda mass_node hâlâ çalışıyorsa kalp atışı ile yeniden bağlanabilir."
+                            "Bu cihazı Mast Operation Mesh listesinden silmek istediğinize emin misiniz? Not: Bilgisayarda mass_node hâlâ çalışıyorsa kalp atışı ile yeniden bağlanabilir."
                         } else {
-                            "Remove this device from MASS? Note: if mass_node is still running on that PC, it will reconnect on its next heartbeat unless stopped."
+                            "Remove this device from Mast Operation Mesh? Note: if mass_node is still running on that PC, it will reconnect on its next heartbeat unless stopped."
                         },
                         style = PortalTypography.bodyThin,
                         color = PortalPalette.TextSecondary

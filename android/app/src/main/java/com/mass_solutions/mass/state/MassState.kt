@@ -97,6 +97,24 @@ data class AuditLogItem(
     val createdAt: String
 )
 
+data class PendingPowerItem(
+    val id: Long,
+    val nodeId: String,
+    val mode: String,
+    val executeAtEpoch: Long,
+    val approvedBy: String = "",
+    val status: String = "scheduled"
+)
+
+data class FleetAlertItem(
+    val id: Long,
+    val nodeId: String,
+    val severity: String,
+    val metric: String,
+    val message: String,
+    val createdAt: String
+)
+
 data class DesktopMonitorItem(
     val index: Int,
     val name: String,
@@ -191,7 +209,7 @@ sealed interface MassIntent {
     data class RejectSsaAction(val actionId: String, val reason: String? = null) : MassIntent
     data object FetchDevices : MassIntent
     data object CheckServerHealth : MassIntent
-    data class PairDevice(val pairCode: String) : MassIntent
+    data class PairDevice(val pairCode: String, val expectedCaFingerprint: String = "") : MassIntent
     data object ResetLocalPairing : MassIntent
     data class UpdateEndpoint(val endpoint: String) : MassIntent
     data class UpdateRemoteEndpoint(val endpoint: String) : MassIntent
@@ -217,6 +235,8 @@ sealed interface MassIntent {
     data class ControlNodePower(val nodeId: String, val mode: String) : MassIntent
     data class DeleteNode(val nodeId: String) : MassIntent
     data class FetchAuditLogs(val limit: Int = 80) : MassIntent
+    data object FetchFleetStatus : MassIntent
+    data class CancelPendingPower(val id: Long, val nodeId: String) : MassIntent
 }
 
 data class SsaChatThread(
@@ -234,7 +254,11 @@ data class MassPortalState(
     val gpuHistory: Map<String, List<Float>> = emptyMap(),
     val isConnected: Boolean = false,
     val isBusy: Boolean = false,
-    val licenseQuotaText: String = "UNVERIFIED",
+    val lastSyncError: String? = null,
+    val licenseQuotaText: String = "AGPLv3 · Offline mTLS",
+    val pendingPowerActions: List<PendingPowerItem> = emptyList(),
+    val fleetAlerts: List<FleetAlertItem> = emptyList(),
+    val serverNowEpoch: Long = 0L,
     val searchQuery: String = "",
     val nodeFilter: NodeFilter = NodeFilter.All,
     val selectedNodeId: String = "",

@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -53,13 +54,13 @@ fun WelcomeScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "MASS",
+                text = "MAST",
                 style = PortalTypography.heroBrand,
                 color = PortalPalette.TextPrimary
             )
             Text(
-                text = if (tr) "Sunucu Telemetri, Terminal, SI ve Uzak Masaüstü"
-                else "Server Telemetry, Console, SI & Remote Desktop",
+                text = if (tr) "Mast Operation Mesh V7 · Filo Operasyonları, SI Mesh & Uzak Masaüstü"
+                else "Mast Operation Mesh V7 · Fleet Operations, SI Mesh & Remote Desktop",
                 style = PortalTypography.bodyThin,
                 color = PortalPalette.TextSecondary,
                 textAlign = TextAlign.Center
@@ -92,7 +93,7 @@ fun WelcomeScreen(
                 ) {
                     Text(
                         text = if (state.isDevicePaired) {
-                            if (tr) "Portala Gir" else "Enter Portal"
+                            if (tr) "Ağa Gir" else "Enter Mesh"
                         } else {
                             if (tr) "Sunucuyu Eşleştir" else "Pair Server"
                         },
@@ -127,6 +128,7 @@ fun SettingsScreen(
     var masterMacInput by remember(state.masterMacAddress) { mutableStateOf(state.masterMacAddress) }
     var caInput by remember(state.caCertPem) { mutableStateOf(state.caCertPem) }
     var pairCode by remember { mutableStateOf("") }
+    var expectedCaFp by remember { mutableStateOf("") }
     var showAuditDialog by remember { mutableStateOf(false) }
 
     Column(
@@ -209,6 +211,7 @@ fun SettingsScreen(
                 onValueChange = { cfSecretInput = it },
                 label = { Text(if (tr) "Cloudflare Access Client Secret (Opsiyonel)" else "Cloudflare Access Client Secret (Optional)", style = PortalTypography.monoCaption) },
                 singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
                 textStyle = PortalTypography.monoMetric.copy(color = PortalPalette.TextPrimary),
                 shape = RoundedCornerShape(10.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -333,7 +336,7 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (state.isDevicePaired) {
-                    if (tr) "Durum: Eşleştirildi (${state.licenseQuotaText})" else "Status: Paired (${state.licenseQuotaText})"
+                    if (tr) "Durum: Eşleştirildi (AGPLv3 · Çevrimdışı mTLS)" else "Status: Paired (AGPLv3 · Offline mTLS)"
                 } else {
                     if (tr) "Sunucu terminalindeki 6 haneli eşleştirme kodunu girin."
                     else "Enter the 6-digit pairing code shown on your server."
@@ -374,8 +377,9 @@ fun SettingsScreen(
                     onClick = {
                         val code = pairCode.trim()
                         if (code.isNotEmpty()) {
+                            val fp = expectedCaFp.trim()
                             pairCode = ""
-                            onIntent(MassIntent.PairDevice(code))
+                            onIntent(MassIntent.PairDevice(code, fp))
                         }
                     },
                     enabled = pairCode.isNotBlank(),
@@ -385,6 +389,30 @@ fun SettingsScreen(
                     Text(text = if (tr) "Eşleştir" else "Pair", style = PortalTypography.monoMetric)
                 }
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = expectedCaFp,
+                onValueChange = { if (it.length <= 96) expectedCaFp = it.uppercase() },
+                label = {
+                    Text(
+                        if (tr) "Master CA SHA-256 Parmak İzi (LAN MITM Koruması)"
+                        else "Master CA SHA-256 Fingerprint (LAN MITM Protection)",
+                        style = PortalTypography.monoCaption
+                    )
+                },
+                placeholder = { Text("AA:BB:CC:... (mass-cli device pair-code)", style = PortalTypography.monoCaption, color = PortalPalette.TextSecondary) },
+                singleLine = true,
+                textStyle = PortalTypography.monoMetric.copy(color = PortalPalette.TextPrimary),
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PortalPalette.Accent,
+                    unfocusedBorderColor = PortalPalette.Hairline,
+                    focusedContainerColor = PortalPalette.Background,
+                    unfocusedContainerColor = PortalPalette.Background
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
 
             if (state.isDevicePaired) {
                 Spacer(modifier = Modifier.height(10.dp))
@@ -754,19 +782,21 @@ fun PortalGuideDialog(onDismiss: () -> Unit) {
         ) {
             val verShort = stringResource(R.string.mass_version_short)
             Text(
-                text = if (tr) "MASS $verShort Kılavuzu" else "MASS $verShort Guide",
+                text = if (tr) "Mast Operation Mesh $verShort Kılavuzu" else "Mast Operation Mesh $verShort Guide",
                 style = PortalTypography.nodeTitle,
                 color = PortalPalette.TextPrimary
             )
             Text(
                 text = if (tr) {
-                    "• Özet: Cihaz kartlarındaki ince çizgiler canlı CPU/GPU trendini gösterir. Donanım dallarına dokunarak GPU, SSD ve port detaylarını açabilirsiniz.\n" +
-                    "• Masaüstü: Tek dokunuş sol tık, çift dokunuş çift tık, uzun basış veya iki parmak dokunuşu sağ tık, iki parmak kaydırma tekerlek, üç parmak Alt+Tab gönderir.\n" +
-                    "• Wi-Fi / 4G Geçişi: Ev ağına döndüğünüzde uygulama otomatik olarak 25 Mbps yerel LAN rotasına geçer."
+                    "• Filo: Cihaz kartlarındaki ince çizgiler canlı CPU/GPU trendini gösterir. Zamanlı güç geri sayımlarını ve açık uyarıları doğrudan yönetebilirsiniz.\n" +
+                    "• SI Mesh: Yerel yapay zeka ajanına doğal dille görev verin; yazma/yıkıcı aksiyonlar politika kapısı gereği onay kartı ile doğrulanır.\n" +
+                    "• Masaüstü: Tek dokunuş sol tık, çift dokunuş çift tık, uzun basış veya iki parmak sağ tık, iki parmak kaydırma, üç parmak Alt+Tab gönderir.\n" +
+                    "• Akıllı Rota: Ev ağına döndüğünüzde 40 Mbps yerel LAN'a, dışarıda uyarlamalı tünele geçer."
                 } else {
-                    "• Dashboard: Sparklines display the last 20 CPU/GPU readings. Expand branches for GPUs, SSDs, and ports.\n" +
-                    "• Desktop: 1-tap click, double-tap, long-press or 2-finger tap right-click, 2-finger scroll, 3-finger Alt+Tab.\n" +
-                    "• Auto-Route: Automatically switches back to 25 Mbps LAN when home Wi-Fi is reachable."
+                    "• Fleet: Sparklines display the last 20 CPU/GPU readings. Manage scheduled power countdowns and open alerts directly.\n" +
+                    "• SI Mesh: Direct local AI agents in natural language; mutating/destructive actions pause for approval under policy.\n" +
+                    "• Desktop: 1-tap click, double-tap, long-press or 2-finger right-click, 2-finger scroll, 3-finger Alt+Tab.\n" +
+                    "• Smart Route: Automatically switches between 40 Mbps LAN and adaptive remote tunnel."
                 },
                 style = PortalTypography.bodyThin,
                 color = PortalPalette.TextSecondary

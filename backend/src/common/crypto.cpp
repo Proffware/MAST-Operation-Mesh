@@ -21,6 +21,25 @@
 #include <openssl/x509v3.h>
 #include <sstream>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace mass::crypto {
 
 namespace {
@@ -883,7 +902,11 @@ verify_android_key_attestation(const std::vector<std::string> &cert_chain_pem,
     }
   }
 
-  if (!trusted_roots_pem.empty()) {
+  if (trusted_roots_pem.empty()) {
+    res.error = "Trusted hardware attestation roots are required (fail-closed)";
+    return res;
+  }
+  {
     X509StorePtr store(X509_STORE_new());
     if (!store) {
       res.error = "Failed to initialize attestation X509_STORE";
@@ -1216,7 +1239,8 @@ issue_node_mtls_certificate(const std::string &ca_cert_pem,
     return res;
   }
 
-  const long validity_sec = static_cast<long>(std::max(1, valid_days)) * 86400L;
+  const int clamped_days = std::clamp(valid_days, 1, 180);
+  const long validity_sec = static_cast<long>(clamped_days) * 86400L;
   X509_gmtime_adj(X509_getm_notBefore(cert.get()), -300);
   X509_gmtime_adj(X509_getm_notAfter(cert.get()), validity_sec);
   X509_set_pubkey(cert.get(), node_pkey.get());
@@ -1298,6 +1322,793 @@ issue_node_mtls_certificate(const std::string &ca_cert_pem,
   }
   res.ok = true;
   return res;
+}
+
+std::string normalize_sha256_hex(std::string_view input) {
+  std::string out;
+  out.reserve(64);
+  for (char c : input) {
+    if (c == ':' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '-')
+      continue;
+    if (!std::isxdigit(static_cast<unsigned char>(c)))
+      return {};
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  if (out.size() != 64)
+    return {};
+  return out;
+}
+
+namespace {
+
+std::string x509_sha256_compact_hex(X509 *cert) {
+  if (!cert)
+    return {};
+  unsigned char md[EVP_MAX_MD_SIZE]{};
+  unsigned int md_len = 0;
+  if (X509_digest(cert, EVP_sha256(), md, &md_len) != 1 || md_len != 32)
+    return {};
+  return bytes_to_hex(std::span<const uint8_t>(md, md_len));
+}
+
+std::string x509_to_pem_str(X509 *cert) {
+  if (!cert)
+    return {};
+  raii::BioPtr bio(BIO_new(BIO_s_mem()));
+  if (!bio || PEM_write_bio_X509(bio.get(), cert) != 1)
+    return {};
+  auto s = bio_to_string(bio.get(), false);
+  return s ? *s : std::string{};
+}
+
+struct X509ReqDeleter {
+  void operator()(X509_REQ *r) const noexcept {
+    if (r)
+      X509_REQ_free(r);
+  }
+};
+
+} // namespace
+
+int verify_tls_chain_against_pinned_ca(void *x509_store_ctx_ptr,
+                                       void *tls_ca_pin_ctx_ptr) {
+  auto *xctx = static_cast<X509_STORE_CTX *>(x509_store_ctx_ptr);
+  auto *pin = static_cast<TlsCaPinContext *>(tls_ca_pin_ctx_ptr);
+  if (!xctx || !pin) {
+    return 0;
+  }
+  pin->verified = false;
+  pin->verified_ca_pem.clear();
+  pin->error.clear();
+
+  const std::string expected_hex = normalize_sha256_hex(pin->expected_ca_sha256_hex);
+  if (expected_hex.empty()) {
+    pin->error = "Missing or invalid expected CA SHA-256 fingerprint (64 hex chars required)";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_CERT_UNTRUSTED);
+    return 0;
+  }
+
+  X509 *leaf = X509_STORE_CTX_get0_cert(xctx);
+  if (!leaf) {
+    pin->error = "Peer presented no server certificate";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_CERT_UNTRUSTED);
+    return 0;
+  }
+
+  // Locate the pinned CA certificate inside the peer-presented certificate chain
+  X509 *matched_ca = nullptr;
+  STACK_OF(X509) *untrusted = X509_STORE_CTX_get0_untrusted(xctx);
+  if (untrusted) {
+    const int n = sk_X509_num(untrusted);
+    for (int i = 0; i < n; ++i) {
+      X509 *cand = sk_X509_value(untrusted, i);
+      if (!cand)
+        continue;
+      const std::string cand_hex = x509_sha256_compact_hex(cand);
+      if (!cand_hex.empty() && constant_time_equals(cand_hex, expected_hex)) {
+        matched_ca = cand;
+        break;
+      }
+    }
+  }
+  // Also allow direct self-signed CA pin match if leaf itself is the pinned cert
+  if (!matched_ca) {
+    const std::string leaf_hex = x509_sha256_compact_hex(leaf);
+    if (!leaf_hex.empty() && constant_time_equals(leaf_hex, expected_hex)) {
+      matched_ca = leaf;
+    }
+  }
+  if (!matched_ca) {
+    pin->error = "Master TLS certificate chain does not contain pinned CA SHA-256";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_CERT_UNTRUSTED);
+    return 0;
+  }
+
+  // Build an isolated trust store containing ONLY the pinned CA certificate
+  std::unique_ptr<X509_STORE, X509StoreDeleter> store(X509_STORE_new());
+  std::unique_ptr<X509_STORE_CTX, X509StoreCtxDeleter> verify_ctx(X509_STORE_CTX_new());
+  if (!store || !verify_ctx || X509_STORE_add_cert(store.get(), matched_ca) != 1) {
+    pin->error = "Failed to initialize pinned CA trust store";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_OUT_OF_MEM);
+    return 0;
+  }
+
+  if (X509_STORE_CTX_init(verify_ctx.get(), store.get(), leaf, untrusted) != 1) {
+    pin->error = "Failed to initialize pinned CA verification context";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_UNSPECIFIED);
+    return 0;
+  }
+  X509_STORE_CTX_set_purpose(verify_ctx.get(), X509_PURPOSE_SSL_SERVER);
+
+  const int ok = X509_verify_cert(verify_ctx.get());
+  if (ok != 1) {
+    const int err = X509_STORE_CTX_get_error(verify_ctx.get());
+    pin->error = std::string("Server certificate failed pinned CA verification: ") +
+                 X509_verify_cert_error_string(err);
+    X509_STORE_CTX_set_error(xctx, err != 0 ? err : X509_V_ERR_CERT_UNTRUSTED);
+    return 0;
+  }
+
+  // Verify server leaf identity: must be CN=mass-master (prevents compromised worker node MITM)
+  std::string leaf_cn;
+  if (X509_NAME *subj = X509_get_subject_name(leaf)) {
+    const int idx = X509_NAME_get_index_by_NID(subj, NID_commonName, -1);
+    if (idx >= 0) {
+      if (X509_NAME_ENTRY *ent = X509_NAME_get_entry(subj, idx)) {
+        if (ASN1_STRING *asn = X509_NAME_ENTRY_get_data(ent)) {
+          unsigned char *utf8 = nullptr;
+          const int ulen = ASN1_STRING_to_UTF8(&utf8, asn);
+          if (ulen > 0 && utf8) {
+            leaf_cn.assign(reinterpret_cast<const char *>(utf8), static_cast<std::size_t>(ulen));
+            OPENSSL_free(utf8);
+          }
+        }
+      }
+    }
+  }
+  if (leaf_cn != "mass-master") {
+    pin->error = "Server certificate CN mismatch during pinned enrollment (expected mass-master, got '" + leaf_cn + "')";
+    X509_STORE_CTX_set_error(xctx, X509_V_ERR_HOSTNAME_MISMATCH);
+    return 0;
+  }
+
+  pin->verified = true;
+  pin->verified_ca_pem = x509_to_pem_str(matched_ca);
+  X509_STORE_CTX_set_error(xctx, X509_V_OK);
+  return 1;
+}
+
+GeneratedNodeCsr generate_node_key_and_csr(const std::string &node_id) {
+  GeneratedNodeCsr res;
+  if (node_id.empty() || node_id.size() > 64) {
+    res.error = "node_id must be between 1 and 64 characters";
+    return res;
+  }
+  for (unsigned char ch : node_id) {
+    if (!std::isalnum(ch) && ch != '-' && ch != '_' && ch != '.') {
+      res.error = "node_id contains invalid characters";
+      return res;
+    }
+  }
+  if (is_reserved_controller_cn(node_id)) {
+    res.error = "node_id '" + node_id + "' is a reserved controller CN";
+    return res;
+  }
+
+  raii::EvpPkeyPtr pkey(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"));
+  if (!pkey) {
+    res.error = "Failed to generate ECDSA P-256 node private key";
+    return res;
+  }
+  auto exported = export_keypair_pem(pkey.get());
+  if (!exported) {
+    res.error = "Failed to export node private key PEM";
+    return res;
+  }
+
+  std::unique_ptr<X509_REQ, X509ReqDeleter> req(X509_REQ_new());
+  if (!req) {
+    secure_zero_string(exported->private_pem);
+    res.error = "Failed to allocate X509_REQ";
+    return res;
+  }
+  X509_REQ_set_version(req.get(), 0);
+  X509_NAME *subj = X509_REQ_get_subject_name(req.get());
+  if (!subj ||
+      X509_NAME_add_entry_by_txt(
+          subj, "CN", MBSTRING_ASC,
+          reinterpret_cast<const unsigned char *>(node_id.c_str()), -1, -1,
+          0) != 1 ||
+      X509_REQ_set_pubkey(req.get(), pkey.get()) != 1 ||
+      X509_REQ_sign(req.get(), pkey.get(), EVP_sha256()) <= 0) {
+    secure_zero_string(exported->private_pem);
+    res.error = "Failed to build or sign PKCS#10 CSR";
+    return res;
+  }
+
+  raii::BioPtr csr_bio(BIO_new(BIO_s_mem()));
+  if (!csr_bio || PEM_write_bio_X509_REQ(csr_bio.get(), req.get()) != 1) {
+    secure_zero_string(exported->private_pem);
+    res.error = "Failed to serialize CSR PEM";
+    return res;
+  }
+  auto csr_str = bio_to_string(csr_bio.get(), false);
+  if (!csr_str) {
+    secure_zero_string(exported->private_pem);
+    res.error = "Failed to read CSR PEM";
+    return res;
+  }
+
+  res.key_pem = std::move(exported->private_pem);
+  res.csr_pem = std::move(*csr_str);
+  res.ok = true;
+  return res;
+}
+
+SignedNodeCert sign_node_csr_mtls_certificate(
+    const std::string &ca_cert_pem,
+    const std::string &ca_key_pem,
+    const std::string &csr_pem,
+    const std::string &authoritative_node_id,
+    const std::vector<std::string> &extra_ips,
+    const std::vector<std::string> &extra_dns,
+    int valid_days) {
+  SignedNodeCert res;
+  constexpr std::size_t kMaxCsrPemBytes = 16384;
+  if (csr_pem.empty() || csr_pem.size() > kMaxCsrPemBytes) {
+    res.error = "CSR PEM is empty or exceeds 16 KiB limit";
+    return res;
+  }
+  if (authoritative_node_id.empty() || authoritative_node_id.size() > 64) {
+    res.error = "node_id must be between 1 and 64 characters";
+    return res;
+  }
+  for (unsigned char ch : authoritative_node_id) {
+    if (!std::isalnum(ch) && ch != '-' && ch != '_' && ch != '.') {
+      res.error = "node_id contains invalid characters";
+      return res;
+    }
+  }
+  if (is_reserved_controller_cn(authoritative_node_id)) {
+    res.error = "node_id '" + authoritative_node_id + "' is a reserved controller CN";
+    return res;
+  }
+
+  auto ca_cert = parse_x509_pem(ca_cert_pem);
+  auto ca_key = load_private_key_pem(ca_key_pem);
+  if (!ca_cert || !ca_key) {
+    res.error = "Invalid CA certificate or CA private key PEM";
+    return res;
+  }
+
+  raii::BioPtr req_bio(BIO_new_mem_buf(csr_pem.data(), static_cast<int>(csr_pem.size())));
+  if (!req_bio) {
+    res.error = "Failed to allocate CSR BIO";
+    return res;
+  }
+  std::unique_ptr<X509_REQ, X509ReqDeleter> req(
+      PEM_read_bio_X509_REQ(req_bio.get(), nullptr, nullptr, nullptr));
+  if (!req) {
+    res.error = "Malformed PKCS#10 CSR PEM";
+    return res;
+  }
+
+  raii::EvpPkeyPtr req_pub(X509_REQ_get_pubkey(req.get()));
+  if (!req_pub) {
+    res.error = "CSR contains no valid public key";
+    return res;
+  }
+
+  // Enforce ECDSA P-256 public key in CSR (reject weak RSA or unsupported curves)
+  if (EVP_PKEY_base_id(req_pub.get()) != EVP_PKEY_EC) {
+    res.error = "CSR public key must be ECDSA P-256";
+    return res;
+  }
+  char group_name[64]{};
+  std::size_t group_len = 0;
+  if (EVP_PKEY_get_utf8_string_param(req_pub.get(), OSSL_PKEY_PARAM_GROUP_NAME,
+                                     group_name, sizeof(group_name), &group_len) != 1 ||
+      std::string_view(group_name) != "prime256v1") {
+    res.error = "CSR EC key curve must be prime256v1 (P-256)";
+    return res;
+  }
+
+  // Verify Proof-of-Possession signature on CSR
+  if (X509_REQ_verify(req.get(), req_pub.get()) != 1) {
+    res.error = "CSR Proof-of-Possession signature verification failed";
+    return res;
+  }
+
+  // If CSR specifies a CN, it MUST match authoritative_node_id (prevents cross-node CSR substitution)
+  if (X509_NAME *req_subj = X509_REQ_get_subject_name(req.get())) {
+    const int idx = X509_NAME_get_index_by_NID(req_subj, NID_commonName, -1);
+    if (idx >= 0) {
+      X509_NAME_ENTRY *entry = X509_NAME_get_entry(req_subj, idx);
+      ASN1_STRING *data = entry ? X509_NAME_ENTRY_get_data(entry) : nullptr;
+      unsigned char *utf8 = nullptr;
+      const int ulen = data ? ASN1_STRING_to_UTF8(&utf8, data) : -1;
+      std::string req_cn;
+      if (utf8 && ulen > 0) {
+        req_cn.assign(reinterpret_cast<const char *>(utf8), static_cast<std::size_t>(ulen));
+      }
+      if (utf8)
+        OPENSSL_free(utf8);
+      if (!req_cn.empty() && req_cn != authoritative_node_id) {
+        res.error = "CSR subject CN '" + req_cn + "' does not match authoritative node_id '" +
+                    authoritative_node_id + "'";
+        return res;
+      }
+    }
+  }
+
+  // Build authoritative X.509 v3 leaf certificate (ignoring any untrusted extensions from CSR)
+  raii::X509Ptr cert(X509_new());
+  if (!cert) {
+    res.error = "Failed to allocate X509 structure";
+    return res;
+  }
+  X509_set_version(cert.get(), 2);
+
+  std::array<unsigned char, 16> serial_bytes{};
+  if (RAND_bytes(serial_bytes.data(), static_cast<int>(serial_bytes.size())) != 1) {
+    res.error = "RAND_bytes failed generating certificate serial";
+    return res;
+  }
+  serial_bytes[0] &= 0x7F;
+  if (serial_bytes[0] == 0)
+    serial_bytes[0] = 1;
+  struct BnDeleter {
+    void operator()(BIGNUM *b) const noexcept {
+      if (b)
+        BN_free(b);
+    }
+  };
+  std::unique_ptr<BIGNUM, BnDeleter> bn(
+      BN_bin2bn(serial_bytes.data(), static_cast<int>(serial_bytes.size()), nullptr));
+  if (!bn || !BN_to_ASN1_INTEGER(bn.get(), X509_get_serialNumber(cert.get()))) {
+    res.error = "Failed to assign certificate serial number";
+    return res;
+  }
+
+  const int clamped_days = std::clamp(valid_days, 1, 180);
+  const long validity_sec = static_cast<long>(clamped_days) * 86400L;
+  X509_gmtime_adj(X509_getm_notBefore(cert.get()), -300);
+  X509_gmtime_adj(X509_getm_notAfter(cert.get()), validity_sec);
+  X509_set_pubkey(cert.get(), req_pub.get());
+
+  X509_NAME *subj = X509_get_subject_name(cert.get());
+  if (!subj ||
+      X509_NAME_add_entry_by_txt(
+          subj, "CN", MBSTRING_ASC,
+          reinterpret_cast<const unsigned char *>(authoritative_node_id.c_str()),
+          -1, -1, 0) != 1 ||
+      X509_set_issuer_name(cert.get(), X509_get_subject_name(ca_cert.get())) != 1) {
+    res.error = "Failed to set certificate subject/issuer names";
+    return res;
+  }
+
+  auto add_ext = [&](int nid, const std::string &val) -> bool {
+    X509V3_CTX ctx;
+    X509V3_set_ctx_nodb(&ctx);
+    X509V3_set_ctx(&ctx, ca_cert.get(), cert.get(), nullptr, nullptr, 0);
+    X509_EXTENSION *ext =
+        X509V3_EXT_conf_nid(nullptr, &ctx, nid, const_cast<char *>(val.c_str()));
+    if (!ext)
+      return false;
+    const bool added = (X509_add_ext(cert.get(), ext, -1) == 1);
+    X509_EXTENSION_free(ext);
+    return added;
+  };
+
+  auto is_valid_san_dns = [](const std::string &d) -> bool {
+    if (d.empty() || d.size() > 253) return false;
+    if (is_reserved_controller_cn(d)) return false;
+    if (d.front() == '.' || d.back() == '.' || d.front() == '-' || d.back() == '-') return false;
+    for (unsigned char c : d) {
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '-';
+      if (!ok) return false;
+    }
+    return true;
+  };
+  auto is_valid_san_ip = [](const std::string &ip) -> bool {
+    if (ip.empty() || ip.size() > 64) return false;
+    in_addr v4{};
+    in6_addr v6{};
+    return inet_pton(AF_INET, ip.c_str(), &v4) == 1 ||
+           inet_pton(AF_INET6, ip.c_str(), &v6) == 1;
+  };
+  std::string san = "DNS:localhost,DNS:" + authoritative_node_id + ",IP:127.0.0.1";
+  for (const auto &d : extra_dns) {
+    if (d != "localhost" && d != authoritative_node_id && is_valid_san_dns(d)) {
+      san += ",DNS:" + d;
+    }
+  }
+  for (const auto &ip : extra_ips) {
+    if (ip != "127.0.0.1" && is_valid_san_ip(ip)) {
+      san += ",IP:" + ip;
+    }
+  }
+
+  if (!add_ext(NID_basic_constraints, "critical,CA:FALSE") ||
+      !add_ext(NID_key_usage, "critical,digitalSignature,keyEncipherment") ||
+      !add_ext(NID_ext_key_usage, "serverAuth,clientAuth") ||
+      !add_ext(NID_subject_key_identifier, "hash") ||
+      !add_ext(NID_authority_key_identifier, "keyid,issuer") ||
+      !add_ext(NID_subject_alt_name, san)) {
+    res.error = "Failed to attach X.509 v3 extensions";
+    return res;
+  }
+
+  if (X509_sign(cert.get(), ca_key.get(), EVP_sha256()) <= 0) {
+    res.error = "Failed to sign node certificate with CA key";
+    return res;
+  }
+
+  res.cert_pem = x509_to_pem_str(cert.get());
+  if (res.cert_pem.empty()) {
+    res.error = "Failed to serialize signed certificate PEM";
+    return res;
+  }
+  if (auto fp = cert_sha256_fingerprint_colon(res.cert_pem)) {
+    res.fingerprint_sha256 = std::move(*fp);
+  }
+  res.ok = true;
+  return res;
+}
+
+bool cert_matches_private_key(const std::string &cert_pem,
+                              const std::string &private_key_pem) {
+  auto cert = parse_x509_pem(cert_pem);
+  auto pkey = load_private_key_pem(private_key_pem);
+  if (!cert || !pkey)
+    return false;
+  return X509_check_private_key(cert.get(), pkey.get()) == 1;
+}
+
+std::optional<int> cert_validity_days(const std::string &cert_pem) {
+  auto cert = parse_x509_pem(cert_pem);
+  if (!cert)
+    return std::nullopt;
+  int days = 0;
+  int secs = 0;
+  if (ASN1_TIME_diff(&days, &secs, X509_get0_notBefore(cert.get()),
+                     X509_get0_notAfter(cert.get())) != 1) {
+    return std::nullopt;
+  }
+  return days;
+}
+
+bool restrict_private_key_file_permissions(const std::filesystem::path &path,
+                                           std::string *error_out) {
+#ifdef _WIN32
+  std::wstring wpath = path.wstring();
+  if (wpath.empty()) {
+    if (error_out) *error_out = "Empty path";
+    return false;
+  }
+
+  // 1. Build NT AUTHORITY\SYSTEM SID
+  BYTE sys_sid_buf[SECURITY_MAX_SID_SIZE]{};
+  DWORD sys_sid_size = sizeof(sys_sid_buf);
+  if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_sid_buf, &sys_sid_size)) {
+    if (error_out) *error_out = "CreateWellKnownSid(SYSTEM) failed";
+    return false;
+  }
+  PSID sys_sid = reinterpret_cast<PSID>(sys_sid_buf);
+
+  // 2. Query current process / service account SID
+  HANDLE hToken = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+    if (error_out) *error_out = "OpenProcessToken failed";
+    return false;
+  }
+  DWORD tok_len = 0;
+  GetTokenInformation(hToken, TokenUser, nullptr, 0, &tok_len);
+  std::vector<BYTE> tok_buf(tok_len);
+  PSID user_sid = nullptr;
+  if (tok_len > 0 && GetTokenInformation(hToken, TokenUser, tok_buf.data(), tok_len, &tok_len)) {
+    user_sid = reinterpret_cast<PTOKEN_USER>(tok_buf.data())->User.Sid;
+  }
+  CloseHandle(hToken);
+  if (!user_sid || !IsValidSid(user_sid)) {
+    if (error_out) *error_out = "Failed to query current account SID";
+    return false;
+  }
+
+  // 3. Build explicit PROTECTED DACL granting ONLY SYSTEM + current/service account
+  std::array<EXPLICIT_ACCESSW, 2> ea{};
+  ULONG ea_count = 0;
+
+  ea[ea_count].grfAccessPermissions = FILE_ALL_ACCESS;
+  ea[ea_count].grfAccessMode = SET_ACCESS;
+  ea[ea_count].grfInheritance = NO_INHERITANCE;
+  ea[ea_count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+  ea[ea_count].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+  ea[ea_count].Trustee.ptstrName = reinterpret_cast<LPWSTR>(sys_sid);
+  ++ea_count;
+
+  if (!EqualSid(sys_sid, user_sid)) {
+    ea[ea_count].grfAccessPermissions = FILE_ALL_ACCESS;
+    ea[ea_count].grfAccessMode = SET_ACCESS;
+    ea[ea_count].grfInheritance = NO_INHERITANCE;
+    ea[ea_count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea[ea_count].Trustee.TrusteeType = TRUSTEE_IS_USER;
+    ea[ea_count].Trustee.ptstrName = reinterpret_cast<LPWSTR>(user_sid);
+    ++ea_count;
+  }
+
+  PACL new_dacl = nullptr;
+  const DWORD acl_rc = SetEntriesInAclW(ea_count, ea.data(), nullptr, &new_dacl);
+  if (acl_rc != ERROR_SUCCESS || !new_dacl) {
+    if (error_out) *error_out = "SetEntriesInAclW failed (" + std::to_string(acl_rc) + ")";
+    return false;
+  }
+
+  const DWORD sec_rc = SetNamedSecurityInfoW(
+      wpath.data(),
+      SE_FILE_OBJECT,
+      DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+      nullptr,
+      nullptr,
+      new_dacl,
+      nullptr);
+  LocalFree(new_dacl);
+
+  if (sec_rc != ERROR_SUCCESS) {
+    if (error_out) *error_out = "SetNamedSecurityInfoW failed (" + std::to_string(sec_rc) + ")";
+    return false;
+  }
+  return true;
+#else
+  if (::chmod(path.c_str(), 0600) != 0) {
+    if (error_out) *error_out = "chmod(0600) failed";
+    return false;
+  }
+  return true;
+#endif
+}
+
+bool write_private_key_file_restricted(const std::filesystem::path &path,
+                                       const std::string &content,
+                                       std::string *error_out) {
+  std::error_code ec;
+  if (path.has_parent_path()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  const std::string nonce = generate_nonce_hex(8);
+  const std::filesystem::path tmp_path = path.string() + ".tmp." + (nonce.empty() ? "sec" : nonce);
+#ifdef _WIN32
+  BYTE sys_sid_buf[SECURITY_MAX_SID_SIZE]{};
+  DWORD sys_sid_sz = sizeof(sys_sid_buf);
+  if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_sid_buf, &sys_sid_sz)) {
+    if (error_out) *error_out = "CreateWellKnownSid(SYSTEM) failed";
+    return false;
+  }
+  std::vector<BYTE> user_buf;
+  PSID cur_user_sid = nullptr;
+  HANDLE htok = nullptr;
+  if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &htok)) {
+    DWORD needed = 0;
+    GetTokenInformation(htok, TokenUser, nullptr, 0, &needed);
+    if (needed > 0) {
+      user_buf.resize(needed);
+      if (GetTokenInformation(htok, TokenUser, user_buf.data(), needed, &needed)) {
+        cur_user_sid = reinterpret_cast<PTOKEN_USER>(user_buf.data())->User.Sid;
+      }
+    }
+    CloseHandle(htok);
+  }
+  std::array<EXPLICIT_ACCESSW, 2> ea{};
+  ULONG ea_count = 0;
+  ea[ea_count].grfAccessPermissions = FILE_ALL_ACCESS;
+  ea[ea_count].grfAccessMode = SET_ACCESS;
+  ea[ea_count].grfInheritance = NO_INHERITANCE;
+  ea[ea_count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+  ea[ea_count].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+  ea[ea_count].Trustee.ptstrName = reinterpret_cast<LPWSTR>(sys_sid_buf);
+  ++ea_count;
+  if (cur_user_sid && !EqualSid(cur_user_sid, sys_sid_buf)) {
+    ea[ea_count].grfAccessPermissions = FILE_ALL_ACCESS;
+    ea[ea_count].grfAccessMode = SET_ACCESS;
+    ea[ea_count].grfInheritance = NO_INHERITANCE;
+    ea[ea_count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea[ea_count].Trustee.TrusteeType = TRUSTEE_IS_USER;
+    ea[ea_count].Trustee.ptstrName = reinterpret_cast<LPWSTR>(cur_user_sid);
+    ++ea_count;
+  }
+  PACL dacl = nullptr;
+  if (SetEntriesInAclW(ea_count, ea.data(), nullptr, &dacl) != ERROR_SUCCESS || !dacl) {
+    if (error_out) *error_out = "SetEntriesInAclW failed";
+    return false;
+  }
+  SECURITY_DESCRIPTOR sd{};
+  if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+      !SetSecurityDescriptorDacl(&sd, TRUE, dacl, FALSE) ||
+      !SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
+    LocalFree(dacl);
+    if (error_out) *error_out = "Failed to initialize protected security descriptor";
+    return false;
+  }
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.lpSecurityDescriptor = &sd;
+  sa.bInheritHandle = FALSE;
+
+  const std::wstring wtmp = tmp_path.wstring();
+  const std::wstring wdst = path.wstring();
+  HANDLE hf = CreateFileW(
+      wtmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  LocalFree(dacl);
+  if (hf == INVALID_HANDLE_VALUE) {
+    if (error_out) *error_out = "CreateFileW(CREATE_NEW) failed (" + std::to_string(GetLastError()) + ")";
+    return false;
+  }
+  DWORD total_written = 0;
+  bool write_ok = true;
+  while (total_written < content.size()) {
+    DWORD chunk = 0;
+    const DWORD to_write = static_cast<DWORD>(std::min<std::size_t>(content.size() - total_written, 65536));
+    if (!WriteFile(hf, content.data() + total_written, to_write, &chunk, nullptr) || chunk == 0) {
+      write_ok = false;
+      break;
+    }
+    total_written += chunk;
+  }
+  if (write_ok) FlushFileBuffers(hf);
+  CloseHandle(hf);
+  if (!write_ok) {
+    std::filesystem::remove(tmp_path, ec);
+    if (error_out) *error_out = "WriteFile failed for private key";
+    return false;
+  }
+  if (!MoveFileExW(wtmp.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    std::filesystem::remove(tmp_path, ec);
+    if (error_out) *error_out = "MoveFileExW failed (" + std::to_string(GetLastError()) + ")";
+    return false;
+  }
+  // Ensure protected DACL is also enforced on the final path
+  if (!restrict_private_key_file_permissions(path, error_out)) {
+    std::filesystem::remove(path, ec);
+    return false;
+  }
+  return true;
+#else
+  int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  if (fd < 0) {
+    if (error_out) *error_out = "open(O_CREAT|O_EXCL|O_NOFOLLOW, 0600) failed";
+    return false;
+  }
+  std::size_t off = 0;
+  bool write_ok = true;
+  while (off < content.size()) {
+    const ssize_t n = ::write(fd, content.data() + off, content.size() - off);
+    if (n <= 0) {
+      write_ok = false;
+      break;
+    }
+    off += static_cast<std::size_t>(n);
+  }
+  if (write_ok) {
+    (void)::fchmod(fd, 0600);
+    (void)::fsync(fd);
+  }
+  ::close(fd);
+  if (!write_ok) {
+    std::filesystem::remove(tmp_path, ec);
+    if (error_out) *error_out = "Failed to write private key file";
+    return false;
+  }
+  if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
+    std::filesystem::remove(tmp_path, ec);
+    if (error_out) *error_out = "Atomic rename of private key failed";
+    return false;
+  }
+  return true;
+#endif
+}
+
+bool verify_private_key_file_restricted(const std::filesystem::path &path,
+                                        std::string *detail_out) {
+#ifdef _WIN32
+  std::wstring wpath = path.wstring();
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  PACL dacl = nullptr;
+  const DWORD rc = GetNamedSecurityInfoW(
+      wpath.c_str(),
+      SE_FILE_OBJECT,
+      DACL_SECURITY_INFORMATION,
+      nullptr,
+      nullptr,
+      &dacl,
+      nullptr,
+      &sd);
+  if (rc != ERROR_SUCCESS || !sd || !dacl) {
+    if (sd) LocalFree(sd);
+    if (detail_out) *detail_out = "GetNamedSecurityInfoW failed (" + std::to_string(rc) + ")";
+    return false;
+  }
+
+  SECURITY_DESCRIPTOR_CONTROL ctrl = 0;
+  DWORD rev = 0;
+  const bool is_protected =
+      GetSecurityDescriptorControl(sd, &ctrl, &rev) && ((ctrl & SE_DACL_PROTECTED) != 0);
+
+  BYTE sys_sid[SECURITY_MAX_SID_SIZE]{};
+  DWORD sys_sz = sizeof(sys_sid);
+  if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_sid, &sys_sz)) {
+    LocalFree(sd);
+    if (detail_out) *detail_out = "CreateWellKnownSid(SYSTEM) failed";
+    return false;
+  }
+
+  std::vector<BYTE> user_buf;
+  PSID cur_user_sid = nullptr;
+  HANDLE htok = nullptr;
+  if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &htok)) {
+    DWORD needed = 0;
+    GetTokenInformation(htok, TokenUser, nullptr, 0, &needed);
+    if (needed > 0) {
+      user_buf.resize(needed);
+      if (GetTokenInformation(htok, TokenUser, user_buf.data(), needed, &needed)) {
+        cur_user_sid = reinterpret_cast<PTOKEN_USER>(user_buf.data())->User.Sid;
+      }
+    }
+    CloseHandle(htok);
+  }
+
+  ACL_SIZE_INFORMATION asi{};
+  bool has_system = false;
+  bool has_unauthorized_sid = false;
+  if (GetAclInformation(dacl, &asi, sizeof(asi), AclSizeInformation)) {
+    for (DWORD i = 0; i < asi.AceCount; ++i) {
+      LPVOID ace_ptr = nullptr;
+      if (!GetAce(dacl, i, &ace_ptr) || !ace_ptr) continue;
+      auto *hdr = static_cast<PACE_HEADER>(ace_ptr);
+      if (hdr->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+        auto *a = static_cast<PACCESS_ALLOWED_ACE>(ace_ptr);
+        PSID sid = reinterpret_cast<PSID>(&a->SidStart);
+        if (EqualSid(sid, sys_sid)) {
+          has_system = true;
+        } else if (cur_user_sid && EqualSid(sid, cur_user_sid)) {
+          // Allowed: current process owner/service account
+        } else {
+          has_unauthorized_sid = true;
+        }
+      }
+    }
+  }
+  LocalFree(sd);
+
+  if (!is_protected || !has_system || has_unauthorized_sid || asi.AceCount == 0 || asi.AceCount > 2) {
+    if (detail_out) {
+      *detail_out = "DACL check failed (protected=" + std::to_string(is_protected) +
+                    ", has_system=" + std::to_string(has_system) +
+                    ", has_unauthorized_sid=" + std::to_string(has_unauthorized_sid) +
+                    ", ace_count=" + std::to_string(asi.AceCount) + ")";
+    }
+    return false;
+  }
+  if (detail_out) {
+    *detail_out = "PROTECTED_DACL verified (SYSTEM + service/owner only, ace_count=" +
+                  std::to_string(asi.AceCount) + ")";
+  }
+  return true;
+#else
+  struct stat st{};
+  if (::stat(path.c_str(), &st) != 0) {
+    if (detail_out) *detail_out = "stat failed";
+    return false;
+  }
+  const mode_t perms = st.st_mode & 0777;
+  if (perms != 0600) {
+    if (detail_out) *detail_out = "Expected mode 0600, got octal " + std::to_string(perms);
+    return false;
+  }
+  if (detail_out) *detail_out = "POSIX mode 0600 verified";
+  return true;
+#endif
 }
 
 } // namespace mass::crypto

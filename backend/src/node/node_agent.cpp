@@ -3,6 +3,7 @@
 #include "mass/master_server.hpp"
 #include "mass/pc_control.hpp"
 #include "mass/remote_desktop.hpp"
+#include "mass/rmm.hpp"
 #include "mass/shell_session.hpp"
 #include "mass/ssa.hpp"
 
@@ -52,7 +53,7 @@ struct NodeConfig {
     bool require_cmd_sig = true;
     std::string pinned_phone_pubkey_path;
     std::string pinned_ide_pubkey_path;
-    std::vector<std::string> allowed_controller_cns = {"mass-master", "mass-e2e-client"};
+    std::vector<std::string> allowed_controller_cns = {"mass-master"};
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
     std::vector<std::string> ai_endpoints;
@@ -100,9 +101,9 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (file_ide_pub.empty()) {
             trusted_ide_pub = rj.value("ide_pubkey_pem", "");
         }
-        if (rj.contains("webui_pubkey_pem") && rj["webui_pubkey_pem"].is_string()) {
+        if (trusted_webui_pub.empty() && rj.contains("webui_pubkey_pem") && rj["webui_pubkey_pem"].is_string()) {
             const std::string wp = rj["webui_pubkey_pem"].get<std::string>();
-            if (wp.empty() || crypto::is_valid_ecdsa_p256_public_key_pem(wp)) {
+            if (!wp.empty() && crypto::is_valid_ecdsa_p256_public_key_pem(wp)) {
                 trusted_webui_pub = wp;
             }
         }
@@ -155,9 +156,9 @@ int run_node_daemon(const NodeConfig& cfg) {
             res.set_content(R"({"ok":false,"error":"No trusted signer public key registered on agent"})", "application/json");
             return false;
         }
-        if (origin_nonce.empty() || !origin_replay_guard.mark_if_unused(origin_nonce)) {
+        if (origin_nonce.empty()) {
             res.status = 401;
-            res.set_content(R"({"ok":false,"error":"Missing or replayed origin nonce"})", "application/json");
+            res.set_content(R"({"ok":false,"error":"Missing origin nonce"})", "application/json");
             return false;
         }
 
@@ -168,6 +169,12 @@ int run_node_daemon(const NodeConfig& cfg) {
             if (!sig_bytes || !crypto::verify_ecdsa_p256(pub_pem, sp, *sig_bytes)) {
                 res.status = 401;
                 res.set_content(R"({"ok":false,"error":"Agent X-MASS-Cmd-Signature verification failed"})", "application/json");
+                return false;
+            }
+            // Consume nonce ONLY AFTER cryptographic signature verification succeeds (prevents cache eviction attack)
+            if (!origin_replay_guard.mark_if_unused(origin_nonce)) {
+                res.status = 401;
+                res.set_content(R"({"ok":false,"error":"Replayed origin nonce"})", "application/json");
                 return false;
             }
             return true;
@@ -189,6 +196,11 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (!crypto::verify_ecdsa_p256(pub_pem, cspan, *osig_bytes)) {
             res.status = 401;
             res.set_content(R"({"ok":false,"error":"Agent ECDSA P-256 origin signature verification failed"})", "application/json");
+            return false;
+        }
+        if (!origin_replay_guard.mark_if_unused(origin_nonce)) {
+            res.status = 401;
+            res.set_content(R"({"ok":false,"error":"Replayed origin nonce"})", "application/json");
             return false;
         }
 
@@ -218,7 +230,9 @@ int run_node_daemon(const NodeConfig& cfg) {
             const bool power_ok =
                 (actor != "ide" && opath == "/v1/nodes/power" && action_name == "power.control" &&
                  oj.value("mode", "") == expected_params.value("mode", ""));
-            const bool ssa_ok = (actor != "ide" && opath.rfind("/v1/ssa/", 0) == 0);
+            const bool ssa_ok =
+                (actor != "ide" && opath == "/v1/ssa/approve" && oj.value("approve", false) == true &&
+                 !oj.value("action_id", "").empty());
             const bool files_del_ok =
                 (actor != "ide" && opath == "/v1/files/delete" && action_name == "files.delete" &&
                  oj.value("path", "") == expected_params.value("path", ""));
@@ -245,8 +259,8 @@ int run_node_daemon(const NodeConfig& cfg) {
     }
     node_svr.set_payload_max_length(8 * 1024 * 1024);
     node_svr.new_task_queue = [] { return new httplib::ThreadPool(16); };
-    node_svr.set_read_timeout(60, 0);
-    node_svr.set_write_timeout(30, 0);
+    node_svr.set_read_timeout(620, 0);
+    node_svr.set_write_timeout(620, 0);
     if (SSL_CTX* ctx = node_svr.ssl_context()) {
         SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
@@ -326,10 +340,8 @@ int run_node_daemon(const NodeConfig& cfg) {
         const std::string act_name = body.value("action", "");
         const nlohmann::json act_params =
             (body.contains("params") && body["params"].is_object()) ? body["params"] : nlohmann::json::object();
-        const bool is_privileged_action =
-            (act_name == "shell.exec" || act_name == "power.control" ||
-             act_name == "process.kill" || act_name == "files.delete" ||
-             act_name == "files.write" || act_name == "files.edit");
+        const auto tool_spec = rmm::get_tool_spec(act_name, act_params);
+        const bool is_privileged_action = (tool_spec.risk != rmm::ToolRisk::ReadOnly);
         if (!verify_origin_cmd_sig(
                 req,
                 res,
@@ -407,9 +419,9 @@ int run_node_daemon(const NodeConfig& cfg) {
                 trusted_ide_pub = val;
             }
         }
-        if (body.contains("webui_pubkey_pem") && body["webui_pubkey_pem"].is_string()) {
+        if (trusted_webui_pub.empty() && body.contains("webui_pubkey_pem") && body["webui_pubkey_pem"].is_string()) {
             const std::string val = body["webui_pubkey_pem"].get<std::string>();
-            if (val.empty() || crypto::is_valid_ecdsa_p256_public_key_pem(val)) {
+            if (!val.empty() && crypto::is_valid_ecdsa_p256_public_key_pem(val)) {
                 trusted_webui_pub = val;
             }
         }
@@ -462,6 +474,22 @@ int run_node_daemon(const NodeConfig& cfg) {
             res.status = 400;
             res.set_content(R"({"ok":false,"error":"model_id and query are required"})", "application/json");
             return;
+        }
+        if (!endpoint_url.empty()) {
+            bool ep_ok = false;
+            for (const auto& allowed_ep : ssa::get_custom_ai_endpoints()) {
+                if (allowed_ep == endpoint_url) { ep_ok = true; break; }
+            }
+            if (!ep_ok) {
+                for (const auto& dm : ssa::discover_local_models()) {
+                    if (dm.endpoint_url == endpoint_url) { ep_ok = true; break; }
+                }
+            }
+            if (!ep_ok) {
+                res.status = 403;
+                res.set_content(R"({"ok":false,"error":"Untrusted endpoint_url rejected by node SSRF policy"})", "application/json");
+                return;
+            }
         }
         std::vector<std::string> images_b64;
         if (body.contains("images_b64") && body["images_b64"].is_array()) {
@@ -678,6 +706,19 @@ int run_node_daemon(const NodeConfig& cfg) {
             res.set_content(R"({"error":"Path is protected or outside allowed roots"})", "application/json");
             return;
         }
+        std::error_code f_ec;
+        const auto f_st = std::filesystem::symlink_status(fspath, f_ec);
+        if (f_ec || !std::filesystem::is_regular_file(f_st)) {
+            res.status = 404;
+            res.set_content(R"({"error":"Regular file not found"})", "application/json");
+            return;
+        }
+        constexpr std::uintmax_t kMaxReadBytes = 16ULL * 1024ULL * 1024ULL;
+        if (std::filesystem::file_size(fspath, f_ec) > kMaxReadBytes) {
+            res.status = 413;
+            res.set_content(R"({"error":"File exceeds 16 MB limit; use /node/files/stream"})", "application/json");
+            return;
+        }
         std::error_code ec;
         if (!std::filesystem::exists(fspath, ec) || std::filesystem::is_directory(fspath, ec)) {
             res.status = 404;
@@ -769,6 +810,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (req.has_header("X-MASS-Offset")) {
             try { offset = std::stoull(req.get_header_value("X-MASS-Offset")); } catch (...) { offset = 0; }
         }
+        constexpr uint64_t kMaxUploadOffset = 512ULL * 1024ULL * 1024ULL;
+        if (offset > kMaxUploadOffset) {
+            res.status = 413;
+            res.set_content(R"({"error":"Upload offset exceeds 512 MB limit"})", "application/json");
+            return;
+        }
         const std::string trunc_hdr = req.get_header_value("X-MASS-Truncate");
         const bool truncate = (trunc_hdr == "1" || trunc_hdr == "true");
         const std::string expected_chunk_sha = req.get_header_value("X-MASS-Chunk-SHA256");
@@ -791,6 +838,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
         const auto partpath = utf8_to_path(path_utf8 + ".masspart");
         std::error_code ec;
+        if (!is_path_allowed(partpath, true) ||
+            std::filesystem::is_symlink(std::filesystem::symlink_status(partpath, ec))) {
+            res.status = 403;
+            res.set_content(R"({"error":"Staging path is protected, symlink, or outside allowed roots"})", "application/json");
+            return;
+        }
         if (!partpath.parent_path().empty()) {
             std::filesystem::create_directories(partpath.parent_path(), ec);
         }
@@ -875,6 +928,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
         const auto partpath = utf8_to_path(path_utf8 + ".masspart");
         std::error_code ec;
+        if (!is_path_allowed(partpath, true) ||
+            std::filesystem::is_symlink(std::filesystem::symlink_status(partpath, ec))) {
+            res.status = 403;
+            res.set_content(R"({"error":"Staging path is protected, symlink, or outside allowed roots"})", "application/json");
+            return;
+        }
         const bool has_part = std::filesystem::exists(partpath, ec);
         const auto verify_path = has_part ? partpath : fspath;
 
@@ -934,6 +993,19 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (!is_path_allowed(fspath, false)) {
             res.status = 403;
             res.set_content(R"({"error":"Path is protected or outside allowed roots"})", "application/json");
+            return;
+        }
+        std::error_code f_ec;
+        const auto f_st = std::filesystem::symlink_status(fspath, f_ec);
+        if (f_ec || !std::filesystem::is_regular_file(f_st)) {
+            res.status = 404;
+            res.set_content(R"({"error":"Regular file not found"})", "application/json");
+            return;
+        }
+        constexpr std::uintmax_t kMaxReadBytes = 16ULL * 1024ULL * 1024ULL;
+        if (std::filesystem::file_size(fspath, f_ec) > kMaxReadBytes) {
+            res.status = 413;
+            res.set_content(R"({"error":"File exceeds 16 MB limit; use /node/files/stream"})", "application/json");
             return;
         }
         std::ifstream ifs(fspath, std::ios::binary);
@@ -998,6 +1070,11 @@ int run_node_daemon(const NodeConfig& cfg) {
             master_cli.set_ca_cert_path(cfg.ca_cert_path);
             master_cli.enable_server_certificate_verification(true);
             master_cli.enable_server_hostname_verification(false);
+            master_cli.set_server_certificate_verifier([](SSL* ssl) -> bool {
+                if (!ssl) return false;
+                if (SSL_get_verify_result(ssl) != X509_V_OK) return false;
+                return crypto::extract_peer_cert_cn(ssl) == "mass-master";
+            });
             master_cli.set_connection_timeout(3, 0);
             master_cli.set_read_timeout(5, 0);
 
@@ -1163,12 +1240,23 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         token = path_part.substr(0, slash2);
         expected_ca_sha = path_part.substr(slash2 + 1);
     }
-    std::string clean_expected_sha;
-    for (char c : expected_ca_sha) {
-        if (c != ':') clean_expected_sha.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    }
+    const std::string clean_expected_sha = crypto::normalize_sha256_hex(expected_ca_sha);
     if (host.empty() || token.empty()) {
         std::cerr << "[MASS Node] Join URI missing host or token.\n";
+        return false;
+    }
+    // Stage 6-0 (a): Fail-closed — ca_sha256 is MANDATORY and verified inside the TLS 1.3 handshake!
+    if (clean_expected_sha.empty()) {
+        std::cerr << "[MASS Node] SECURITY ERROR: Join URI is missing a valid 64-hex ca_sha256 pin. Refusing unauthenticated enrollment.\n";
+        return false;
+    }
+
+    // Stage 6-0 (b): Generate ECDSA P-256 keypair and PKCS#10 CSR locally on the node.
+    // node.key NEVER leaves this machine and is NEVER transmitted to Master!
+    auto csr_gen = crypto::generate_node_key_and_csr(cfg.node_id);
+    crypto::SecureStringGuard local_key_guard(csr_gen.key_pem);
+    if (!csr_gen.ok) {
+        std::cerr << "[MASS Node] Failed to generate local node private key / CSR: " << csr_gen.error << "\n";
         return false;
     }
 
@@ -1177,30 +1265,54 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
     const std::string local_hostname = local_snap.hostname.empty() ? cfg.node_id : local_snap.hostname;
 
     std::cout << "[MASS Node " MASS_VERSION_TAG "] Enrolling node '" << cfg.node_id
-              << "' with Master https://" << host << ":" << port << " ...\n";
+              << "' via CSR with Master https://" << host << ":" << port << " (TLS CA pin enforced)...\n";
 
     httplib::SSLClient cli(host, port);
-    cli.enable_server_certificate_verification(false); // Verified cryptographically via pinned CA SHA-256 below
+    // Keep httplib's built-in system-CA check off so SSL_CTX_set_verify + SSL_CTX_set_cert_verify_callback
+    // executes our strict CA SHA-256 pin check DIRECTLY INSIDE SSL_connect() (before any HTTP bytes are sent).
+    cli.enable_server_certificate_verification(false);
     cli.set_connection_timeout(10, 0);
     cli.set_read_timeout(20, 0);
+    crypto::TlsCaPinContext pin_ctx;
+    pin_ctx.expected_ca_sha256_hex = clean_expected_sha;
     if (SSL_CTX* ctx = cli.ssl_context()) {
         SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
         SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+        SSL_CTX_set_cert_verify_callback(
+            ctx,
+            [](X509_STORE_CTX* xctx, void* arg) -> int {
+                return crypto::verify_tls_chain_against_pinned_ca(xctx, arg);
+            },
+            &pin_ctx);
+    } else {
+        std::cerr << "[MASS Node] Failed to access SSL_CTX for TLS CA pinning.\n";
+        return false;
     }
 
     nlohmann::json req_body = {
         {"token", token},
         {"node_id", cfg.node_id},
+        {"csr_pem", csr_gen.csr_pem},
         {"hostname", local_hostname},
         {"ip", cfg.advertised_ip},
         {"role", cfg.role}
     };
     auto res = cli.Post("/v1/nodes/enroll", req_body.dump(), "application/json");
     if (!res) {
-        std::cerr << "[MASS Node] Failed to reach Master enrollment endpoint: "
-                  << httplib::to_string(res.error()) << "\n";
+        if (!pin_ctx.error.empty()) {
+            std::cerr << "[MASS Node] SECURITY ERROR (TLS Handshake CA Pinning): " << pin_ctx.error << "\n";
+        } else {
+            std::cerr << "[MASS Node] Failed to reach Master enrollment endpoint: "
+                      << httplib::to_string(res.error()) << "\n";
+        }
         return false;
     }
+    if (!pin_ctx.verified) {
+        std::cerr << "[MASS Node] SECURITY ERROR: TLS handshake CA pin verification did not complete.\n";
+        return false;
+    }
+
     const auto resp = nlohmann::json::parse(res->body, nullptr, false);
     if (res->status != 200 || !resp.is_object() || !resp.value("ok", false)) {
         const std::string err = (resp.is_object() && resp.contains("error") && resp["error"].is_string())
@@ -1212,25 +1324,17 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
 
     const std::string ca_crt = resp.value("ca_crt", "");
     const std::string node_crt = resp.value("node_crt", "");
-    std::string node_key = resp.value("node_key", "");
-    crypto::SecureStringGuard node_key_guard(node_key);
-    if (ca_crt.empty() || node_crt.empty() || node_key.empty()) {
-        std::cerr << "[MASS Node] Enrollment response missing certificate bundle.\n";
+    if (ca_crt.empty() || node_crt.empty()) {
+        std::cerr << "[MASS Node] Enrollment response missing signed certificate or CA certificate.\n";
         return false;
     }
 
-    if (!clean_expected_sha.empty()) {
-        const auto got_fp = crypto::cert_sha256_fingerprint_colon(ca_crt);
-        std::string got_hex;
-        if (got_fp) {
-            for (char c : *got_fp) {
-                if (c != ':') got_hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-            }
-        }
-        if (got_hex.empty() || !crypto::constant_time_equals(got_hex, clean_expected_sha)) {
-            std::cerr << "[MASS Node] SECURITY ERROR: Master CA SHA-256 fingerprint mismatch! Refusing enrollment.\n";
-            return false;
-        }
+    // Belt-and-suspenders: also confirm response ca_crt matches the exact pinned ca_sha256
+    const auto got_fp = crypto::cert_sha256_fingerprint_colon(ca_crt);
+    const std::string got_hex = got_fp ? crypto::normalize_sha256_hex(*got_fp) : "";
+    if (got_hex.empty() || !crypto::constant_time_equals(got_hex, clean_expected_sha)) {
+        std::cerr << "[MASS Node] SECURITY ERROR: Returned CA certificate does not match pinned ca_sha256! Refusing.\n";
+        return false;
     }
 
     const std::string issued_cn = crypto::extract_cert_cn_from_pem(node_crt);
@@ -1239,8 +1343,12 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
                   << "', expected '" << cfg.node_id << "').\n";
         return false;
     }
+    if (!crypto::cert_matches_private_key(node_crt, csr_gen.key_pem)) {
+        std::cerr << "[MASS Node] SECURITY ERROR: Signed certificate public key does not match local node private key!\n";
+        return false;
+    }
 
-    auto write_pem = [](const std::string& path_str, const std::string& data, bool is_secret) -> bool {
+    auto write_public_pem = [](const std::string& path_str, const std::string& data) -> bool {
         const std::filesystem::path p(path_str);
         std::error_code ec;
         if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
@@ -1248,26 +1356,24 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         if (!ofs.is_open()) return false;
         ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
         ofs.close();
-        if (!ofs) return false;
-#ifndef _WIN32
-        if (is_secret) ::chmod(p.c_str(), 0600);
-#else
-        (void)is_secret;
-#endif
-        return true;
+        return static_cast<bool>(ofs);
     };
 
-    if (!write_pem(cfg.ca_cert_path, ca_crt, false) ||
-        !write_pem(cfg.cert_path, node_crt, false) ||
-        !write_pem(cfg.key_path, node_key, true)) {
-        std::cerr << "[MASS Node] Failed to save enrolled certificate files to disk.\n";
+    // Stage 6-0 (c): Write local node.key with strict Windows PROTECTED_DACL (SYSTEM + service/owner only) / POSIX 0600
+    std::string acl_err;
+    if (!write_public_pem(cfg.ca_cert_path, ca_crt) ||
+        !write_public_pem(cfg.cert_path, node_crt) ||
+        !crypto::write_private_key_file_restricted(cfg.key_path, csr_gen.key_pem, &acl_err)) {
+        std::cerr << "[MASS Node] Failed to save enrolled certificate/key files safely"
+                  << (acl_err.empty() ? "" : (": " + acl_err)) << "\n";
         return false;
     }
 
     cfg.master_host = host;
     cfg.master_mtls_port = resp.value("master_mtls_port", cfg.master_mtls_port);
-    std::cout << "[MASS Node " MASS_VERSION_TAG "] Enrolled successfully! Saved dedicated mTLS cert (CN="
-              << issued_cn << ") for Master " << cfg.master_host << ":" << cfg.master_mtls_port << "\n";
+    std::cout << "[MASS Node " MASS_VERSION_TAG "] Enrolled successfully via CSR! Saved dedicated mTLS cert (CN="
+              << issued_cn << ") and restricted local node.key for Master "
+              << cfg.master_host << ":" << cfg.master_mtls_port << "\n";
     return true;
 }
 

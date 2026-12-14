@@ -44,7 +44,7 @@ Database::Database(const std::filesystem::path& db_path) {
             nullptr) == SQLITE_OK) {
         db_.reset(raw);
         sqlite3_busy_timeout(db_.get(), 5000);
-        sqlite3_exec(db_.get(), "PRAGMA journal_mode=WAL;", nullptr, nullptr, nullptr);
+        sqlite3_exec(db_.get(), "PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;", nullptr, nullptr, nullptr);
     } else if (raw) {
         sqlite3_close_v2(raw);
     }
@@ -70,7 +70,9 @@ bool Database::init_schema() {
         CREATE TABLE IF NOT EXISTS node_join_tokens (
             token TEXT PRIMARY KEY,
             expires_at INTEGER NOT NULL,
-            failed_attempts INTEGER NOT NULL DEFAULT 0
+            failed_attempts INTEGER NOT NULL DEFAULT 0,
+            bound_node_id TEXT NOT NULL DEFAULT '',
+            allow_reenroll INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS nodes (
@@ -121,6 +123,14 @@ bool Database::init_schema() {
     sqlite3_exec(
         db_.get(),
         "ALTER TABLE pair_codes ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN bound_node_id TEXT NOT NULL DEFAULT '';",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN allow_reenroll INTEGER NOT NULL DEFAULT 0;",
         nullptr, nullptr, nullptr);
     return true;
 }
@@ -278,7 +288,9 @@ bool Database::consume_pair_code(const std::string& code, int max_failed_attempt
     return sqlite3_changes(db_.get()) > 0;
 }
 
-bool Database::store_node_join_token(const std::string& token, int ttl_seconds) {
+bool Database::store_node_join_token(const std::string& token, int ttl_seconds,
+                                     const std::string& bound_node_id,
+                                     bool allow_reenroll) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || token.empty()) return false;
 
@@ -287,31 +299,42 @@ bool Database::store_node_join_token(const std::string& token, int ttl_seconds) 
                  nullptr, nullptr, nullptr);
 
     auto stmt = prepare(db_.get(),
-        "INSERT OR REPLACE INTO node_join_tokens (token, expires_at, failed_attempts) VALUES (?, unixepoch('now') + ?, 0);");
+        "INSERT OR REPLACE INTO node_join_tokens (token, expires_at, failed_attempts, bound_node_id, allow_reenroll) "
+        "VALUES (?, unixepoch('now') + ?, 0, ?, ?);");
     if (!stmt) return false;
     sqlite3_bind_text(stmt.get(), 1, token.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt.get(), 2, ttl);
+    sqlite3_bind_text(stmt.get(), 3, bound_node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt.get(), 4, allow_reenroll ? 1 : 0);
     return sqlite3_step(stmt.get()) == SQLITE_DONE;
 }
 
-bool Database::consume_node_join_token(const std::string& token, int max_failed_attempts) {
+bool Database::consume_node_join_token(const std::string& token, int max_failed_attempts,
+                                       const std::string& requested_node_id,
+                                       bool* out_allow_reenroll) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || token.empty()) return false;
+    if (out_allow_reenroll) *out_allow_reenroll = false;
 
     const int attempt_limit = (max_failed_attempts > 0) ? max_failed_attempts : 5;
     sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
                  nullptr, nullptr, nullptr);
 
     auto sel = prepare(db_.get(),
-        "SELECT token FROM node_join_tokens WHERE expires_at > unixepoch('now') AND failed_attempts < ?;");
+        "SELECT token, bound_node_id, allow_reenroll FROM node_join_tokens "
+        "WHERE expires_at > unixepoch('now') AND failed_attempts < ?;");
     if (!sel) return false;
     sqlite3_bind_int(sel.get(), 1, attempt_limit);
 
     std::string matched;
+    std::string matched_bound_node;
+    bool matched_reenroll = false;
     while (sqlite3_step(sel.get()) == SQLITE_ROW) {
         const std::string cand = col_text(sel.get(), 0);
         if (crypto::constant_time_equals(cand, token) && matched.empty()) {
             matched = cand;
+            matched_bound_node = col_text(sel.get(), 1);
+            matched_reenroll = (sqlite3_column_int(sel.get(), 2) != 0);
         }
     }
     if (matched.empty()) {
@@ -326,52 +349,43 @@ bool Database::consume_node_join_token(const std::string& token, int max_failed_
         return false;
     }
 
+    // Reject enrollment attempt for a DIFFERENT node_id than the token's bound_node_id
+    if (!matched_bound_node.empty() && requested_node_id != matched_bound_node) {
+        auto bump = prepare(db_.get(), "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE token = ?;");
+        if (bump) {
+            sqlite3_bind_text(bump.get(), 1, matched.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(bump.get());
+        }
+        auto burn = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE failed_attempts >= ?;");
+        if (burn) {
+            sqlite3_bind_int(burn.get(), 1, attempt_limit);
+            sqlite3_step(burn.get());
+        }
+        return false;
+    }
+
     auto del = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE token = ?;");
     if (!del) return false;
     sqlite3_bind_text(del.get(), 1, matched.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(del.get()) != SQLITE_DONE) return false;
-    return sqlite3_changes(db_.get()) > 0;
+    if (sqlite3_changes(db_.get()) <= 0) return false;
+    if (out_allow_reenroll) *out_allow_reenroll = matched_reenroll;
+    return true;
 }
 
-NodeRegisterResult Database::register_or_update_node(const NodeRecord& node, int max_nodes) {
+NodeRegisterResult Database::register_or_update_node(const NodeRecord& node, int deprecated_max_nodes) {
+    (void)deprecated_max_nodes; // Mast Operation Mesh is free & open source with zero device limits.
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return NodeRegisterResult::DbError;
 
-    // Deduplicate by node_id OR (ip AND hostname) so restarting a node never creates duplicates
+    // Key strictly on authenticated node_id; never delete another node_id based on
+    // attacker-supplied ip/hostname to prevent cross-node deletion by a compromised node.
     auto dedup_stmt = prepare(db_.get(),
-        "SELECT node_id FROM nodes WHERE node_id = ? OR (ip = ? AND hostname = ?) LIMIT 1;");
+        "SELECT node_id FROM nodes WHERE node_id = ? LIMIT 1;");
     if (!dedup_stmt) return NodeRegisterResult::DbError;
     sqlite3_bind_text(dedup_stmt.get(), 1, node.node_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(dedup_stmt.get(), 2, node.ip.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(dedup_stmt.get(), 3, node.hostname.c_str(), -1, SQLITE_TRANSIENT);
 
-    std::string existing_id;
     const bool already_exists = (sqlite3_step(dedup_stmt.get()) == SQLITE_ROW);
-    if (already_exists) {
-        existing_id = col_text(dedup_stmt.get(), 0);
-    }
-
-    if (!already_exists) {
-        if (max_nodes > 0) {
-            auto count_stmt = prepare(db_.get(),
-                "SELECT COUNT(*) FROM nodes WHERE (status = 'online' OR status = 'active') "
-                "AND datetime(last_seen) >= datetime('now', '-20 seconds');");
-            if (!count_stmt || sqlite3_step(count_stmt.get()) != SQLITE_ROW) {
-                return NodeRegisterResult::DbError;
-            }
-            const int active_count = sqlite3_column_int(count_stmt.get(), 0);
-            if (active_count >= max_nodes) {
-                return NodeRegisterResult::LicenseQuotaExceeded;
-            }
-        }
-    } else if (existing_id != node.node_id) {
-        // Remove stale entry for same IP+hostname under a previous node_id before upserting
-        auto del_stmt = prepare(db_.get(), "DELETE FROM nodes WHERE node_id = ?;");
-        if (del_stmt) {
-            sqlite3_bind_text(del_stmt.get(), 1, existing_id.c_str(), -1, SQLITE_TRANSIENT);
-            sqlite3_step(del_stmt.get());
-        }
-    }
 
     auto upsert = prepare(db_.get(), R"SQL(
         INSERT INTO nodes (node_id, hostname, ip, role, status, public_key, last_seen, mac_address)
