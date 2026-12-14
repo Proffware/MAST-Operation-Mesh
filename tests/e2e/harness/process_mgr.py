@@ -378,6 +378,8 @@ class MassCluster:
                     str(self.pki.node_key),
                     "--ca",
                     str(self.pki.ca_cert),
+                    "--allowed-controllers",
+                    "mass-master,mass-e2e-client",
                 ]
                 self.node_proc = subprocess.Popen(
                     node_cmd,
