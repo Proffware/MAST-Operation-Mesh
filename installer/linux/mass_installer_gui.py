@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 
 TARGET_VERSION = "7.0.0"
-GITHUB_REPO = "Proffware/MAST_Operation_Mesh"
+GITHUB_REPO = "Proffware/MAST-Operation-Mesh"
 
 BG = "#0B0A08"
 SURFACE = "#131210"
