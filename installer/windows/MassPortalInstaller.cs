@@ -39,13 +39,14 @@ namespace MassPortalInstaller
     public class MainWindow : Window
     {
         private const string TargetVersion = "7.0.0";
-        private const string FallbackReleaseTag = "EUS-7.0-rc2";
+        private const string FallbackReleaseTag = "EUS-7.0-rc3";
         private const string GithubRepo = "Proffware/MAST_Operation_Mesh";
 
         internal class ReleaseInfo
         {
             public string Tag = "";
             public string Version = "";
+            public string PublishedAt = "";
             public bool IsPrerelease = false;
             public string ZipUrl = "";
             public string SumsUrl = "";
@@ -507,7 +508,7 @@ namespace MassPortalInstaller
             var dirLbl = MakeFieldLabel("dir_lbl");
             Grid.SetRow(dirLbl, 0); Grid.SetColumnSpan(dirLbl, 2);
             dirRow.Children.Add(dirLbl);
-            _nDirBox = MakeInput(@"C:\MASS-Portal\backend");
+            _nDirBox = MakeInput(DetectDefaultInstallDir());
             Grid.SetRow(_nDirBox, 1); Grid.SetColumn(_nDirBox, 0);
             dirRow.Children.Add(_nDirBox);
             var browseBtn = MakeButton("...", false, 44, 34);
@@ -646,9 +647,9 @@ namespace MassPortalInstaller
                 UpdateTaggedText(panel, "join_lbl", T("JOIN TOKEN (mass-join://...)", "JOIN TOKEN (mass-join://...)"));
             }
 
-            _mAutoStartChk.Content = T("Windows ile otomatik başlat (MASS_Portal_Autostart)", "Start automatically with Windows");
+            _mAutoStartChk.Content = T("Windows ile otomatik başlat (MAST_Operation_Mesh_Autostart)", "Start automatically with Windows (MAST_Operation_Mesh_Autostart)");
             _mPreferLocalChk.Content = T("Yerel derleme varsa onu kullan (yoksa GitHub'dan indir)", "Use local binaries if present (else download from GitHub)");
-            _nAutoStartChk.Content = T("Windows ile otomatik başlat (MASS_Node_Autostart)", "Start automatically with Windows");
+            _nAutoStartChk.Content = T("Windows ile otomatik başlat (MAST_Node_Autostart)", "Start automatically with Windows (MAST_Node_Autostart)");
             _nPreferLocalChk.Content = T("Yerel derleme varsa onu kullan (yoksa GitHub'dan indir)", "Use local binaries if present (else download from GitHub)");
 
             _mInstallBtn.Content = T("Master + WebUI Kur / Güncelle", "Install / Upgrade Master");
@@ -735,7 +736,7 @@ namespace MassPortalInstaller
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "MASS-Portal",
+                "MAST-Operation-Mesh",
                 "backend");
         }
 
@@ -959,12 +960,14 @@ namespace MassPortalInstaller
                     string tag = tm.Groups[1].Value.Trim();
                     if (string.IsNullOrEmpty(tag) || !seen.Add(tag)) continue;
 
-                    // Check draft flag near this tag_name (within 400 chars after tag_name)
+                    // Check draft flag and published_at near this tag_name
                     int startIdx = tm.Index;
-                    int sliceLen = Math.Min(500, json.Length - startIdx);
+                    int sliceLen = Math.Min(900, json.Length - startIdx);
                     string hdrSlice = json.Substring(startIdx, sliceLen);
                     if (Regex.IsMatch(hdrSlice, @"""draft""\s*:\s*true")) continue;
                     bool isPre = Regex.IsMatch(hdrSlice, @"""prerelease""\s*:\s*true") || Regex.IsMatch(tag, @"(?i)(rc|alpha|beta|pre)");
+                    var pubM = Regex.Match(hdrSlice, @"""published_at""\s*:\s*""([^""]+)""");
+                    string pubAt = pubM.Success ? pubM.Groups[1].Value.Trim() : "";
 
                     string expectedPrefix = "/releases/download/" + tag + "/";
                     string zipUrl = "https://github.com/" + GithubRepo + expectedPrefix + "mass-backend-windows-x64.zip";
@@ -975,12 +978,31 @@ namespace MassPortalInstaller
                     if (!hasZip || !hasSums) continue;
 
                     int[] key = ParseVersionKey(tag);
-                    if (best == null || CompareVersionKeys(key, bestKey) > 0)
+                    bool isBetter = false;
+                    if (best == null)
+                    {
+                        isBetter = true;
+                    }
+                    else
+                    {
+                        // Compare (major, minor, patch) first; when equal (e.g. EUS-7.0 vs newer EUS-7.0-rc3),
+                        // prefer the newer published_at timestamp so an older build never overrides a newer RC/fix!
+                        int baseCmp = 0;
+                        for (int i = 0; i < 3; i++)
+                        {
+                            if (key[i] != bestKey[i]) { baseCmp = key[i].CompareTo(bestKey[i]); break; }
+                        }
+                        if (baseCmp > 0) isBetter = true;
+                        else if (baseCmp == 0 && string.CompareOrdinal(pubAt, best.PublishedAt) > 0) isBetter = true;
+                        else if (baseCmp == 0 && string.Equals(pubAt, best.PublishedAt, StringComparison.Ordinal) && CompareVersionKeys(key, bestKey) > 0) isBetter = true;
+                    }
+                    if (isBetter)
                     {
                         best = new ReleaseInfo
                         {
                             Tag = tag,
                             Version = ExtractNormalizedVersion(tag),
+                            PublishedAt = pubAt,
                             IsPrerelease = isPre,
                             ZipUrl = zipUrl,
                             SumsUrl = sumsUrl
@@ -1256,11 +1278,15 @@ namespace MassPortalInstaller
         {
             if (isMaster)
             {
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Portal 6277\" dir=in action=allow protocol=TCP localport=6277 profile=private,domain", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Discovery UDP 6277\" dir=in action=allow protocol=UDP localport=6277 profile=private,domain", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MASS Master mTLS 8444\" dir=in action=allow protocol=TCP localport=8444 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Operation Mesh 6277\"", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Discovery UDP 6277\"", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Master mTLS 8444\"", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Operation Mesh 6277\" dir=in action=allow protocol=TCP localport=6277 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Discovery UDP 6277\" dir=in action=allow protocol=UDP localport=6277 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Master mTLS 8444\" dir=in action=allow protocol=TCP localport=8444 profile=private,domain", null, null);
             }
-            RunProc("netsh", "advfirewall firewall add rule name=\"MASS Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=private,domain", null, null);
+            RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Node mTLS 8445\"", null, null);
+            RunProc("netsh", "advfirewall firewall add rule name=\"MAST Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=private,domain", null, null);
         }
 
         private void StartMasterAndLocalNode(string installDir, string nodeId, string role, string lanIp)
@@ -1371,7 +1397,8 @@ namespace MassPortalInstaller
                         string startBat = Path.Combine(dir, "start_mass_v3.bat");
                         if (File.Exists(startBat))
                         {
-                            RunProc("schtasks", string.Format("/Create /TN \"MASS_Portal_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", startBat), null, null);
+                            RunProc("schtasks", "/Delete /TN \"MASS_Portal_Autostart\" /F", null, null);
+                            RunProc("schtasks", string.Format("/Create /TN \"MAST_Operation_Mesh_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", startBat), null, null);
                         }
                     }
                 });
@@ -1469,7 +1496,8 @@ namespace MassPortalInstaller
                         string setupNodeBat = Path.Combine(dir, "setup_mass_node_v3.bat");
                         if (File.Exists(setupNodeBat))
                         {
-                            RunProc("schtasks", string.Format("/Create /TN \"MASS_Node_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", setupNodeBat), null, null);
+                            RunProc("schtasks", "/Delete /TN \"MASS_Node_Autostart\" /F", null, null);
+                            RunProc("schtasks", string.Format("/Create /TN \"MAST_Node_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", setupNodeBat), null, null);
                         }
                     }
                     Directory.CreateDirectory(Path.Combine(dir, "logs"));
@@ -1674,8 +1702,8 @@ namespace MassPortalInstaller
             string latestLine = "Checking GitHub...";
             if (_latestRelease != null && !string.IsNullOrEmpty(_latestRelease.Tag))
             {
-                int cmp = CompareVersionKeys(ParseVersionKey(_latestRelease.Tag), ParseVersionKey(tag));
-                if (cmp > 0 || (ver == "N/A"))
+                bool sameTag = string.Equals(_latestRelease.Tag, tag, StringComparison.OrdinalIgnoreCase);
+                if (!sameTag || ver == "N/A")
                     latestLine = _latestRelease.Tag + "  [UPDATE AVAILABLE]";
                 else
                     latestLine = _latestRelease.Tag + "  [Up to date]";

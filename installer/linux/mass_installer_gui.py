@@ -70,7 +70,9 @@ def resolve_latest_release():
         assets = {a.get("name"): a.get("browser_download_url") for a in rel.get("assets", [])}
         if asset_name not in assets or "SHA256SUMS.txt" not in assets:
             continue
-        key = _parse_ver_key(tag)
+        pub_at = (rel.get("published_at") or "").strip()
+        v = _parse_ver_key(tag)
+        key = (v[0], v[1], v[2], pub_at, v[3], v[4])
         if best is None or key > best_key:
             m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", tag)
             norm_ver = f"{m.group(1)}.{m.group(2)}.{m.group(3) or '0'}" if m else TARGET_VERSION
