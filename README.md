@@ -1,6 +1,6 @@
 # Mast Operation Mesh (`v7.0.0`)
 
-<img width="800" height="450" alt="MAST" src="https://github.com/user-attachments/assets/550c1a58-7661-4f8f-ae02-5c9cd53a6bd5" />
+<img width="400" height="225" alt="MAST" src="https://github.com/user-attachments/assets/550c1a58-7661-4f8f-ae02-5c9cd53a6bd5" />
 
 **Mast Operation Mesh** is a **free, open source (GNU AGPLv3)**, self-hosted, local-AI-native **Fleet Operations & SI Mesh** platform written in **C++20**, **Kotlin (Android)**, and vanilla **HTML/JS**. It manages Windows and Linux machines over mutual TLS (mTLS) with a server-enforced policy gate, multi-tenant RBAC, tamper-evident audit logging, remote desktop, persistent shell, file management, patching/inventory, and local LLM orchestration (**SI Mesh**) — with **no license key, no device limit, no cloud dependency, and zero phone-home**.
 
