@@ -5860,7 +5860,8 @@ int MasterServer::run() {
             return WebUiIdentity{u->username, u->role, u->client_scope_id, true};
         };
 
-        wcb.handle_rmm_api = [&, send_channel_webhook, sync_ticket_to_psa, effective_client_scope, node_in_tenant_scope](
+        const auto direct_node_action_fn = wcb.direct_node_action;
+        wcb.handle_rmm_api = [&, direct_node_action_fn, send_channel_webhook, sync_ticket_to_psa, effective_client_scope, node_in_tenant_scope](
             const std::string& method,
             const std::string& subpath,
             const std::map<std::string, std::string>& query,
@@ -6220,7 +6221,7 @@ int MasterServer::run() {
                 if (lang == "powershell") {
                     sc_params["shell"] = "powershell";
                 }
-                return wcb.direct_node_action(nid, "shell.exec", sc_params, ident, "script", body.value("policy_mode", ""));
+                return direct_node_action_fn(nid, "shell.exec", sc_params, ident, "script", body.value("policy_mode", ""));
             }
             if (method == "GET" && subpath == "jobs") {
                 if (role == rmm::RbacRole::ClientPortal) return {403, {{"ok", false}, {"error", "Operator role required"}}};
@@ -6426,7 +6427,7 @@ int MasterServer::run() {
                 if (!rmm::role_can_execute_action(role, act, params)) {
                     return {403, {{"ok", false}, {"error", "RBAC denied for action: " + act}}};
                 }
-                const auto [sc, res_j] = wcb.direct_node_action(nid, act, params, ident, "action_cache", body.value("policy_mode", ""));
+                const auto [sc, res_j] = direct_node_action_fn(nid, act, params, ident, "action_cache", body.value("policy_mode", ""));
                 const bool act_ok = (sc == 200) && res_j.value("ok", false);
                 if (act_ok) {
                     rmm_store_.save_node_snapshot(nid, act, res_j.contains("data") ? res_j["data"] : res_j);
@@ -6644,7 +6645,7 @@ int MasterServer::run() {
                     {"plugin_name", found_pl.value("name", "")},
                     {"plugin_action", found_pl.value("action", "")}
                 };
-                return wcb.direct_node_action(nid, "shell.exec", pl_params, ident, "plugin", body.value("policy_mode", ""));
+                return direct_node_action_fn(nid, "shell.exec", pl_params, ident, "plugin", body.value("policy_mode", ""));
             }
 
             // Stage 2: Persistent Scheduled Power Actions (list + idempotent gated cancel)
