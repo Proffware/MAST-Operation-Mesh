@@ -210,6 +210,7 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"patch.scan",                ToolRisk::ReadOnly, true,  180, RbacRole::ReadOnly,   "patching",   "Scan for missing OS and security updates"},
         {"security.av_status",        ToolRisk::ReadOnly, true,  45,  RbacRole::ReadOnly,   "security",   "Check antivirus, EDR, and firewall posture"},
         {"backup.status",             ToolRisk::ReadOnly, true,  45,  RbacRole::ReadOnly,   "backup",     "Check shadow copies, BitLocker, and backup status"},
+        {"backup.run",                ToolRisk::Mutating, false, 300, RbacRole::Technician, "backup",     "Create compressed SHA-256 verified backup snapshot of target paths"},
         {"network.discover",          ToolRisk::ReadOnly, true,  90,  RbacRole::Technician, "network",    "Discover LAN hosts, MACs, and open ports"},
         {"network.snmp_get",          ToolRisk::ReadOnly, true,  30,  RbacRole::Technician, "network",    "Query network device OID via SNMP v2c"},
         {"compliance.audit",          ToolRisk::ReadOnly, true,  90,  RbacRole::ReadOnly,   "compliance", "Run KVKK, ISO 27001, and SOC 2 posture audit"},

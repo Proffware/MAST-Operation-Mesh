@@ -1702,3 +1702,76 @@ TEST(RmmV7SmtpAndPatchHardeningTest, SmtpValidationSsrfHeaderSanitizeAndChannelM
     std::error_code ec;
     std::filesystem::remove(db_path, ec);
 }
+
+
+TEST(RmmV7CloudBackupAndTicketsTest, BackupSecretsEncryptedTenantIsolatedAndTicketCommentsScoped) {
+    const auto db_path = make_temp_db("cloud_backup_tickets");
+    mass::storage::RmmStore store(db_path);
+    ASSERT_TRUE(store.init_schema());
+
+    // 1. backup.run is registered in the tool catalog as Mutating (requires Hybrid/Strict approval)
+    EXPECT_EQ(mass::rmm::get_tool_spec("backup.run").risk, mass::rmm::ToolRisk::Mutating);
+
+    // 2. Cloud Backup target encrypts keys at rest and NEVER returns secret_key in list_backup_targets()
+    const auto tid = store.upsert_backup_target(
+        0, 1, "Backblaze B2", "b2", "https://s3.us-west-004.backblazeb2.com",
+        "mast-bkp", "prod/", "us-west-004", "AKIAEXAMPLEKEY123", "SUPER_SECRET_B2_KEY_999", 30, true);
+    ASSERT_GT(tid, 0);
+    const auto listed_t = store.list_backup_targets(1);
+    ASSERT_EQ(listed_t.size(), 1u);
+    EXPECT_EQ(listed_t.dump().find("SUPER_SECRET_B2_KEY_999"), std::string::npos);
+    EXPECT_TRUE(listed_t[0].value("has_secret_key", false));
+    // Tenant 2 must NOT see Tenant 1's target
+    EXPECT_TRUE(store.list_backup_targets(2).empty());
+    // Server-internal decryption recovers secret key
+    const auto raw_t = store.get_backup_target_for_run(tid);
+    ASSERT_TRUE(raw_t.has_value());
+    EXPECT_EQ(raw_t->value("secret_key", ""), "SUPER_SECRET_B2_KEY_999");
+
+    // 3. Backup job & run history
+    const auto jid = store.upsert_backup_job(0, 1, "node-a", tid, "Nightly Docs", "[\"/etc\"]", "Daily 02:00", 14, true);
+    ASSERT_GT(jid, 0);
+    const auto rid = store.record_backup_run(jid, "node-a", tid, "snap_123", "ok", 4096, 12, "deadbeef", "OK", "");
+    ASSERT_GT(rid, 0);
+    EXPECT_EQ(store.list_backup_jobs(1).size(), 1u);
+    EXPECT_TRUE(store.list_backup_jobs(2).empty());
+    EXPECT_EQ(store.list_backup_runs(1, 10).size(), 1u);
+    EXPECT_TRUE(store.list_backup_runs(2, 10).empty());
+
+    // 4. Ticket comments: client_portal (scope=1) sees public comments only, NOT internal notes; Tenant 2 sees nothing
+    const auto tk_id = store.create_ticket(1, "node-a", "Disk warning", "SMART check", "high", "admin");
+    ASSERT_GT(tk_id, 0);
+    ASSERT_GT(store.add_ticket_comment(tk_id, "tech1", "technician", "Public update", false, 0), 0);
+    ASSERT_GT(store.add_ticket_comment(tk_id, "tech1", "technician", "Internal root-cause note", true, 0), 0);
+    EXPECT_EQ(store.list_ticket_comments(tk_id, 0).size(), 2u);
+    const auto client_cmts = store.list_ticket_comments(tk_id, 1);
+    ASSERT_EQ(client_cmts.size(), 1u);
+    EXPECT_EQ(client_cmts[0].value("body", ""), "Public update");
+    EXPECT_TRUE(store.list_ticket_comments(tk_id, 2).empty());
+    EXPECT_EQ(store.add_ticket_comment(tk_id, "evil", "client_portal", "Cross-tenant hijack", false, 2), 0);
+    EXPECT_FALSE(store.delete_ticket(tk_id, 2));
+    EXPECT_TRUE(store.delete_ticket(tk_id, 1));
+
+    // 5. Real backup.run execution on a temp file creates compressed archive + SHA-256
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "mast_bkp_unit_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "src", ec);
+    {
+        std::ofstream ofs(tmp_dir / "src" / "hello.txt");
+        ofs << "Mast Operation Mesh Cloud Backup Test Payload";
+    }
+    const auto b_res = mass::node::dispatch_action({
+        {"action", "backup.run"},
+        {"params", {
+            {"source_paths", {(tmp_dir / "src").string()}},
+            {"dest_dir", (tmp_dir / "out").string()}
+        }}
+    });
+    EXPECT_TRUE(b_res.ok) << b_res.error;
+    EXPECT_FALSE(b_res.data.value("sha256", "").empty());
+    EXPECT_GT(b_res.data.value("bytes_backed_up", static_cast<std::uint64_t>(0)), 0u);
+
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::remove(db_path, ec);
+}

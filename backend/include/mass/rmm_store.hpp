@@ -166,6 +166,34 @@ public:
                                const std::string& external_ref = "");
     bool update_ticket_status(std::int64_t id, const std::string& status, const std::string& assignee = "",
                               std::int64_t client_scope_id = 0);
+    bool delete_ticket(std::int64_t id, std::int64_t client_scope_id = 0);
+    nlohmann::json list_ticket_comments(std::int64_t ticket_id, std::int64_t client_scope_id = 0);
+    std::int64_t add_ticket_comment(std::int64_t ticket_id, const std::string& author,
+                                    const std::string& author_role, const std::string& body,
+                                    bool internal_note = false, std::int64_t client_scope_id = 0);
+
+    // 7b. Cloud Backup Targets, Jobs & Snapshot Runs (DPAPI-protected credentials)
+    nlohmann::json list_backup_targets(std::int64_t client_scope_id = 0);
+    std::optional<nlohmann::json> get_backup_target_for_run(std::int64_t id);
+    std::int64_t upsert_backup_target(std::int64_t id, std::int64_t client_id,
+                                      const std::string& name, const std::string& provider,
+                                      const std::string& endpoint_url, const std::string& bucket,
+                                      const std::string& prefix, const std::string& region,
+                                      const std::string& access_key, const std::string& secret_key,
+                                      int retention_days, bool enabled);
+    bool delete_backup_target(std::int64_t id, std::int64_t client_scope_id = 0);
+    nlohmann::json list_backup_jobs(std::int64_t client_scope_id = 0);
+    std::int64_t upsert_backup_job(std::int64_t id, std::int64_t client_id,
+                                   const std::string& node_id, std::int64_t target_id,
+                                   const std::string& name, const std::string& source_paths_json,
+                                   const std::string& schedule_expr, int retention_count, bool enabled);
+    bool delete_backup_job(std::int64_t id, std::int64_t client_scope_id = 0);
+    std::int64_t record_backup_run(std::int64_t job_id, const std::string& node_id,
+                                   std::int64_t target_id, const std::string& snapshot_id,
+                                   const std::string& status, std::uint64_t bytes_backed_up,
+                                   int files_count, const std::string& sha256,
+                                   const std::string& summary, const std::string& error);
+    nlohmann::json list_backup_runs(std::int64_t client_scope_id = 0, int limit = 100);
     nlohmann::json list_psa_integrations();
     nlohmann::json list_psa_integrations_for_sync(); // Server-internal only (decrypts DPAPI/AES-GCM api_token)
     std::int64_t upsert_psa_integration(const std::string& provider, const std::string& base_url,

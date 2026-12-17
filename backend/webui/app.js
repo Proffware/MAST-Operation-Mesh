@@ -11,8 +11,10 @@
     approvals: 'Action Approvals',
     'rmm-tenants': 'Tenants & Policies',
     'rmm-alerts': 'Alerts & Predictive Health',
-    'rmm-patches': 'Patches, Software & Posture',
-    'rmm-auto': 'Automation, Tickets & Network',
+    'rmm-patches': 'Patch Management',
+    'rmm-backups': 'Cloud Backup',
+    'rmm-tickets': 'Tickets',
+    'rmm-auto': 'Automation & Network',
     'rmm-compliance': 'Compliance, RBAC & Ecosystem',
     settings: 'Settings & Audit'
   };
@@ -692,8 +694,16 @@
       requestAnimationFrame(() => positionSegThumb('theme-seg', 'theme-thumb'));
     }
     mermaidReady = false;
+    const tb = $('topbar-theme-btn');
+    if (tb) tb.textContent = m === 'light' ? 'Dark' : 'Light';
   }
   applyTheme((() => { try { return localStorage.getItem('mass_theme') || 'dark'; } catch (_) { return 'dark'; } })());
+  if ($('topbar-theme-btn')) {
+    $('topbar-theme-btn').onclick = () => {
+      const cur = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+      applyTheme(cur === 'light' ? 'dark' : 'light');
+    };
+  }
 
   async function api(path, opts = {}) {
     const headers = Object.assign({}, opts.headers || {});
@@ -780,7 +790,9 @@
     if (view === 'approvals') fetchApprovals();
     if (view === 'rmm-tenants') loadRmmTenantsView();
     if (view === 'rmm-alerts') loadRmmAlertsView();
-    if (view === 'rmm-patches') loadRmmSnapshots();
+    if (view === 'rmm-patches') { loadPatchMatrix(); loadRmmSnapshots(); }
+    if (view === 'rmm-backups') loadBackupsView();
+    if (view === 'rmm-tickets') loadTicketsView();
     if (view === 'rmm-auto') loadRmmAutoView();
     if (view === 'rmm-compliance') loadRmmComplianceView();
     if (view === 'settings') { fetchSettings(); fetchAudit(); }
@@ -922,15 +934,17 @@
     state.settings = r.data;
     const m = r.data.master || {};
     $('sidebar-version').textContent = `Master ${m.version || 'V6.1.0'}`;
-    $('master-host-label').textContent = m.hostname || 'Master';
+    if ($('master-host-label')) $('master-host-label').textContent = m.hostname || 'Master';
     updateSidebarNodeCapacity();
     const polEl = $('sidebar-policy-label');
-    if (r.data.full_access) {
-      polEl.textContent = 'Full Access';
-      polEl.style.color = 'var(--danger)';
-    } else {
-      polEl.textContent = 'Restricted';
-      polEl.style.color = 'var(--text-3)';
+    if (polEl) {
+      if (r.data.full_access) {
+        polEl.textContent = 'Full Access';
+        polEl.style.color = 'var(--danger)';
+      } else {
+        polEl.textContent = 'Restricted';
+        polEl.style.color = 'var(--text-3)';
+      }
     }
     renderSettings();
   }
@@ -1088,40 +1102,36 @@
       </div>
 
       ${n.online ? `
-        <div class="metric-row">
-          <div class="metric-main">
-            <div class="metric-head">
-              <span class="metric-label">CPU Load</span>
-              <span class="metric-val ${toneTextClass(cpuTone)}">${cpu}%</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill ${toneBarClass(cpuTone)}" style="width:${cpu}%"></div></div>
+        <div class="node-metrics-3">
+          <div class="node-metric-box">
+            <div class="node-metric-lbl"><span>CPU</span>${cpuTemp > 0 ? `<span class="mono ${toneTextClass(cpuTempTone)}">${cpuTemp}°C</span>` : ''}</div>
+            <div class="node-metric-val ${toneTextClass(cpuTone)}">${cpu}%</div>
+            <div class="node-metric-bar ${toneBarClass(cpuTone)}"><i style="width:${cpu}%"></i></div>
           </div>
-          ${buildSparklineSvg(state.cpuHistory[id], toneColor(cpuTone))}
+          <div class="node-metric-box">
+            <div class="node-metric-lbl"><span>RAM</span><span class="mono ${toneTextClass(ramTone)}">${ramP}%</span></div>
+            <div class="node-metric-val">${ramU.toFixed(1)}<span style="font-size:11px;color:var(--text-3);font-weight:400;"> / ${ramT.toFixed(0)}G</span></div>
+            <div class="node-metric-bar ${toneBarClass(ramTone)}"><i style="width:${ramP}%"></i></div>
+          </div>
+          ${hasGpu ? `
+          <div class="node-metric-box" title="${esc(n.gpu_name || 'GPU')}">
+            <div class="node-metric-lbl"><span>GPU</span>${gpuTemp > 0 ? `<span class="mono ${toneTextClass(gpuTempTone)}">${gpuTemp}°C</span>` : ''}</div>
+            <div class="node-metric-val ${toneTextClass(gpuTone)}">${gpuPct}%</div>
+            <div class="node-metric-bar ${toneBarClass(gpuTone)}"><i style="width:${gpuPct}%"></i></div>
+          </div>` : `
+          <div class="node-metric-box">
+            <div class="node-metric-lbl"><span>DISK PEAK</span><span class="mono">${diskCount || 1}d</span></div>
+            <div class="node-metric-val ${toneTextClass(maxDiskTone)}">${maxDiskPct}%</div>
+            <div class="node-metric-bar ${toneBarClass(maxDiskTone)}"><i style="width:${maxDiskPct}%"></i></div>
+          </div>`}
         </div>
-
-        <div class="metric-row">
-          <div class="metric-main">
-            <div class="metric-head">
-              <span class="metric-label">Memory (RAM)</span>
-              <span class="metric-val">${ramU.toFixed(1)} / ${ramT.toFixed(1)} GB <span class="${toneTextClass(ramTone)}">(${ramP}%)</span></span>
-            </div>
-            <div class="bar-track"><div class="bar-fill ${toneBarClass(ramTone)}" style="width:${ramP}%"></div></div>
-          </div>
+        <div class="node-meta-strip">
+          <span class="node-meta-chip">${esc(titleCase(n.platform || 'Unknown'))}</span>
+          ${hasGpu ? `<span class="node-meta-chip" title="${esc(n.gpu_name || '')}">${esc((n.gpu_name || 'GPU').replace(/^NVIDIA\s+GeForce\s+/i, ''))}</span>` : ''}
+          ${diskCount ? `<span class="node-meta-chip ${maxDiskTone === 'normal' ? '' : toneTextClass(maxDiskTone)}">Disk ${maxDiskPct}%</span>` : ''}
+          ${totalPorts ? `<span class="node-meta-chip">${activePorts}/${totalPorts} Ports</span>` : ''}
+          ${si.ollama_online ? `<span class="node-meta-chip" style="border-color:var(--accent-border);color:var(--accent-bright);">AI · ${si.available_models_count || 0}</span>` : ''}
         </div>
-
-        ${hasGpu ? `<div class="metric-row">
-          <div class="metric-main">
-            <div class="metric-head">
-              <span class="metric-label" title="${esc(n.gpu_name || 'GPU')}">${esc(n.gpu_name || 'GPU')}</span>
-              <span class="metric-val">
-                <span class="${toneTextClass(gpuTone)}">${gpuPct}%</span>
-                ${gpuTemp > 0 ? ` · <span class="${toneTextClass(gpuTempTone)}">${gpuTemp}°C</span>` : ''}
-              </span>
-            </div>
-            <div class="bar-track"><div class="bar-fill ${toneBarClass(gpuTone)}" style="width:${gpuPct}%"></div></div>
-          </div>
-          ${buildSparklineSvg(state.gpuHistory[id], toneColor(gpuTone))}
-        </div>` : ''}
       ` : `
         <div class="offline-metrics-banner">
           <div>
@@ -1136,10 +1146,10 @@
       `}
 
       <div class="hw-tree">
-        <div class="hw-branch${brOpen('sys')}">
-          <button class="hw-branch-head" data-branch="${esc(id)}:sys">
-            <span class="hw-branch-title">${ICONS.chevron}<span>SYSTEM &amp; MEMORY</span></span>
-            <span class="hw-branch-meta">OS: ${esc(titleCase(n.platform || 'unknown'))}</span>
+        <div class="hw-branch${brOpen('details')}">
+          <button class="hw-branch-head" data-branch="${esc(id)}:details">
+            <span class="hw-branch-title">${ICONS.chevron}<span>Hardware &amp; System Details</span></span>
+            <span class="hw-branch-meta">${esc(titleCase(n.platform || 'unknown'))}${diskCount ? ` · ${diskCount} ${diskCount === 1 ? 'Drive' : 'Drives'}` : ''}</span>
           </button>
           <div class="hw-branch-body">
             <div class="info-kv"><span>Node ID</span><span>${esc(id)}</span></div>
@@ -1148,72 +1158,13 @@
             ${n.os_info ? `<div class="info-kv"><span>OS Version</span><span>${esc(n.os_info)}</span></div>` : ''}
             ${n.username ? `<div class="info-kv"><span>Active User</span><span>${esc(n.username)}</span></div>` : ''}
             <div class="info-kv"><span>Root Disk</span><span>${esc(diskSummary)}</span></div>
-            <div class="info-kv"><span>Last Sync</span><span>${esc(n.last_sync || n.last_seen || '-')}</span></div>
-          </div>
-        </div>
-
-        ${gpuCount ? `<div class="hw-branch${brOpen('gpu')}">
-          <button class="hw-branch-head" data-branch="${esc(id)}:gpu">
-            <span class="hw-branch-title">${ICONS.chevron}<span>GPUS</span></span>
-            <span class="hw-branch-meta">${gpuCount} ${gpuCount === 1 ? 'GPU' : 'GPUs'}${gpuTemp > 0 ? ` · <span class="${toneTextClass(gpuTempTone)}">${gpuTemp}°C</span>` : ''}</span>
-          </button>
-          <div class="hw-branch-body">
-            ${n.gpus.map(g => {
+            <div class="info-kv"><span>Edge AI Runtime</span><span>${si.ollama_online ? `${si.available_models_count || 0} Models (${esc(si.loaded_model || 'Ready')})` : 'Standby'}</span></div>
+            ${gpuCount ? n.gpus.map(g => {
               const u = Math.round(Number(g.util_percent) || 0), t = Math.round(Number(g.temp_c) || 0);
-              const gT = tone(u), tT = tone(t, 75, 88);
               const vt = Number(g.vram_total_gb) || 0, vu = Number(g.vram_used_gb) || 0;
-              return `<div style="margin:7px 0;">
-                <div class="metric-head">
-                  <span class="metric-label">${esc(g.name)} (${esc(g.kind)})</span>
-                  <span class="metric-val"><span class="${toneTextClass(gT)}">${u}%</span> · <span class="${toneTextClass(tT)}">${t}°C</span>${vt > 0 ? ` · ${vu.toFixed(1)}/${vt.toFixed(1)} GB` : ''}</span>
-                </div>
-                <div class="bar-track"><div class="bar-fill ${toneBarClass(gT)}" style="width:${u}%"></div></div>
-              </div>`;
-            }).join('')}
-          </div>
-        </div>` : ''}
-
-        ${diskCount ? `<div class="hw-branch${brOpen('disk')}">
-          <button class="hw-branch-head" data-branch="${esc(id)}:disk">
-            <span class="hw-branch-title">${ICONS.chevron}<span>STORAGE / DISKS</span></span>
-            <span class="hw-branch-meta">${diskCount} ${diskCount === 1 ? 'Drive' : 'Drives'} · <span class="${toneTextClass(maxDiskTone)}">${maxDiskPct}% peak</span></span>
-          </button>
-          <div class="hw-branch-body">
-            ${n.disks.map(d => {
-              const p = Math.round(Number(d.percent) || 0), dT = tone(p);
-              return `<div style="margin:7px 0;">
-                <div class="metric-head">
-                  <span class="metric-label">${esc(d.mount)} (${esc(d.device)})</span>
-                  <span class="metric-val">${Number(d.used_gb).toFixed(1)}/${Number(d.total_gb).toFixed(1)} GB <span class="${toneTextClass(dT)}">(${p}%)</span></span>
-                </div>
-                <div class="bar-track"><div class="bar-fill ${toneBarClass(dT)}" style="width:${p}%"></div></div>
-              </div>`;
-            }).join('')}
-          </div>
-        </div>` : ''}
-
-        ${totalPorts ? `<div class="hw-branch${brOpen('net')}">
-          <button class="hw-branch-head" data-branch="${esc(id)}:net">
-            <span class="hw-branch-title">${ICONS.chevron}<span>NETWORK &amp; PORTS</span></span>
-            <span class="hw-branch-meta">${activePorts} / ${totalPorts} Active</span>
-          </button>
-          <div class="hw-branch-body">
-            ${n.network_ports.map(p => `<div class="info-kv">
-              <span style="display:flex;align-items:center;gap:7px;">${statusDotSvg(p.active, p.active ? 'online' : 'offline')}${esc(p.name)}</span>
-              <span>${esc(p.detail)}</span>
-            </div>`).join('')}
-          </div>
-        </div>` : ''}
-
-        <div class="hw-branch${brOpen('ai')}">
-          <button class="hw-branch-head" data-branch="${esc(id)}:ai">
-            <span class="hw-branch-title">${ICONS.chevron}<span>EDGE AI RUNTIME</span></span>
-            <span class="hw-branch-meta" style="color:${si.ollama_online ? 'var(--text)' : 'var(--text-3)'}">${si.ollama_online ? `${si.available_models_count || 0} Models Ready` : 'Standby'}</span>
-          </button>
-          <div class="hw-branch-body">
-            <div class="info-kv"><span>Local Runtime</span><span>${si.ollama_online ? 'Online' : 'Offline / On-Demand'}</span></div>
-            <div class="info-kv"><span>Loaded Model</span><span>${esc(si.loaded_model || 'None')}</span></div>
-            <div class="info-kv"><span>Available Models</span><span>${si.available_models_count || 0}</span></div>
+              return `<div class="info-kv"><span>${esc(g.name)}</span><span>${u}% · ${t}°C${vt > 0 ? ` · ${vu.toFixed(1)}/${vt.toFixed(1)}G` : ''}</span></div>`;
+            }).join('') : ''}
+            ${diskCount ? n.disks.map(d => `<div class="info-kv"><span>Disk ${esc(d.mount)}</span><span>${Number(d.used_gb).toFixed(1)}/${Number(d.total_gb).toFixed(1)} GB (${Math.round(Number(d.percent) || 0)}%)</span></div>`).join('') : ''}
           </div>
         </div>
       </div>
@@ -4656,7 +4607,11 @@
     } else if (v === 'rmm-alerts') {
       await loadRmmAlertsView();
     } else if (v === 'rmm-patches') {
-      await loadRmmSnapshots();
+      await Promise.all([loadPatchMatrix(), loadRmmSnapshots()]);
+    } else if (v === 'rmm-backups') {
+      await loadBackupsView();
+    } else if (v === 'rmm-tickets') {
+      await loadTicketsView();
     } else if (v === 'rmm-auto') {
       await loadRmmAutoView();
     } else if (v === 'rmm-compliance') {
@@ -4682,6 +4637,395 @@
       fetchPendingPower().catch(() => {});
     }
   }, 5000);
+
+  /* ==================== FIRST-CLASS PATCH MANAGEMENT, CLOUD BACKUP & TICKETS ==================== */
+  function fmtBytesShort(b) {
+    const n = Number(b) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+
+  async function loadPatchMatrix() {
+    const r = await api('/api/rmm/patches/summary');
+    if (!r.ok || !r.data) return;
+    const t = r.data.totals || {};
+    if ($('pm-kpi-compliant')) $('pm-kpi-compliant').textContent = `${t.compliant_nodes || 0} / ${t.total_nodes || 0}`;
+    if ($('pm-kpi-scanned')) $('pm-kpi-scanned').textContent = `${t.scanned_nodes || 0} scanned`;
+    if ($('pm-kpi-critical')) {
+      $('pm-kpi-critical').textContent = String(t.critical_updates || 0);
+      $('pm-kpi-critical').style.color = (t.critical_updates || 0) > 0 ? 'var(--danger)' : '';
+    }
+    if ($('pm-kpi-pending')) {
+      $('pm-kpi-pending').textContent = String(t.pending_updates || 0);
+      $('pm-kpi-pending').style.color = (t.pending_updates || 0) > 0 ? 'var(--warn)' : '';
+    }
+    const rows = r.data.nodes || [];
+    const tbody = $('pm-matrix-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = rows.length ? rows.map(n => {
+      const compPill = n.compliance === 'compliant' ? '<span class="pill-ok">Compliant</span>'
+        : n.compliance === 'critical' ? '<span class="pill-danger">Critical Missing</span>'
+        : n.compliance === 'pending' ? '<span class="pill-warn">Updates Pending</span>'
+        : '<span class="pill-neutral">Not Scanned</span>';
+      const stPill = n.online ? '<span class="pill-ok">Online</span>' : '<span class="pill-neutral">Offline</span>';
+      return `<tr>
+        <td class="mono" style="color:var(--text);font-weight:600;">${esc(n.node_id)}</td>
+        <td>${stPill}</td>
+        <td>${compPill}</td>
+        <td class="mono" style="color:${n.critical_count > 0 ? 'var(--danger)' : 'var(--text-3)'};">${n.critical_count || 0}</td>
+        <td class="mono">${n.pending_count || 0}</td>
+        <td class="mono" style="font-size:11.5px;color:var(--text-3);">${esc(n.last_scan || 'Never')}</td>
+        <td style="text-align:right;white-space:nowrap;">
+          <button class="btn btn-xs" data-pm-scan="${esc(n.node_id)}" ${n.online ? '' : 'disabled'}>Scan</button>
+          <button class="btn btn-xs btn-primary" data-pm-inst="${esc(n.node_id)}" ${n.online ? '' : 'disabled'}>Install Critical</button>
+        </td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="7" style="color:var(--text-3);padding:14px;">No nodes registered yet.</td></tr>';
+    tbody.querySelectorAll('[data-pm-scan]').forEach(btn => {
+      btn.onclick = async () => {
+        if ($('rmm-ops-node')) $('rmm-ops-node').value = btn.dataset.pmScan;
+        await runRmmCachedAction('patch.scan', {}, 'Patch Scan');
+        loadPatchMatrix();
+      };
+    });
+    tbody.querySelectorAll('[data-pm-inst]').forEach(btn => {
+      btn.onclick = async () => {
+        if ($('rmm-ops-node')) $('rmm-ops-node').value = btn.dataset.pmInst;
+        await runRmmCachedAction('patch.install', { critical_only: true }, 'Install Critical Patches');
+        loadPatchMatrix();
+      };
+    });
+  }
+  if ($('pm-refresh-matrix-btn')) $('pm-refresh-matrix-btn').onclick = () => loadPatchMatrix();
+  if ($('pm-scan-all-btn')) $('pm-scan-all-btn').onclick = async () => {
+    const online = (state.nodes || []).filter(n => n.online);
+    if (!online.length) return toast('No online nodes to scan', 'warn');
+    toast(`Scanning patches on ${online.length} online node(s)...`, 'ok');
+    for (const n of online) {
+      if ($('rmm-ops-node')) $('rmm-ops-node').value = n.node_id;
+      await runRmmCachedAction('patch.scan', {}, `Patch Scan (${n.node_id})`);
+    }
+    loadPatchMatrix();
+  };
+
+  async function loadBackupsView() {
+    const r = await api('/api/rmm/backups/jobs');
+    if (!r.ok || !r.data) return;
+    const targets = r.data.targets || [];
+    const jobs = r.data.jobs || [];
+    const runs = r.data.runs || [];
+    if ($('bkp-kpi-targets')) $('bkp-kpi-targets').textContent = String(targets.length);
+    if ($('bkp-kpi-jobs')) $('bkp-kpi-jobs').textContent = String(jobs.length);
+    if ($('bkp-kpi-runs')) $('bkp-kpi-runs').textContent = String(runs.length);
+    const okRuns = runs.filter(x => x.status === 'ok').length;
+    if ($('bkp-kpi-ok-rate')) $('bkp-kpi-ok-rate').textContent = runs.length ? `${Math.round(100 * okRuns / runs.length)}% success rate` : 'SHA-256 verified';
+
+    const jNode = $('bkp-j-node');
+    if (jNode) {
+      const prev = jNode.value;
+      jNode.innerHTML = '<option value="master">Master Server (SQLite DB)</option>' +
+        (state.nodes || []).map(n => `<option value="${esc(n.node_id)}">${esc(n.node_id)}${n.online ? '' : ' (offline)'}</option>`).join('');
+      if (prev) jNode.value = prev;
+    }
+    const jTgt = $('bkp-j-target');
+    if (jTgt) {
+      const prev = jTgt.value;
+      jTgt.innerHTML = '<option value="0">Local Verified Staging (.mast_backups)</option>' +
+        targets.map(t => `<option value="${t.id}">${esc(t.name)} (${esc(t.provider)})</option>`).join('');
+      if (prev) jTgt.value = prev;
+    }
+
+    const jt = $('bkp-jobs-tbody');
+    if (jt) {
+      jt.innerHTML = jobs.length ? jobs.map(j => {
+        const pill = j.last_status === 'ok' ? '<span class="pill-ok">OK</span>'
+          : j.last_status === 'failed' ? '<span class="pill-danger">Failed</span>'
+          : j.last_status === 'awaiting_approval' ? '<span class="pill-warn">Awaiting Approval</span>'
+          : '<span class="pill-neutral">Never Run</span>';
+        return `<tr>
+          <td style="font-weight:600;color:var(--text);">${esc(j.name)}</td>
+          <td class="mono">${esc(j.node_id)}</td>
+          <td>${esc(j.target_name)}</td>
+          <td class="mono" style="font-size:12px;">${esc(j.schedule_expr)}</td>
+          <td>${pill}</td>
+          <td class="mono" style="font-size:12px;">${j.last_size_bytes ? fmtBytesShort(j.last_size_bytes) : '-'}</td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button class="btn btn-xs btn-primary" data-bkp-run="${j.id}">Run Now</button>
+            <button class="btn btn-xs btn-danger" data-bkp-jdel="${j.id}">Delete</button>
+          </td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="7" style="color:var(--text-3);padding:14px;">No backup jobs configured yet.</td></tr>';
+      jt.querySelectorAll('[data-bkp-run]').forEach(btn => {
+        btn.onclick = async () => {
+          const job = jobs.find(x => String(x.id) === btn.dataset.bkpRun);
+          if (!job) return;
+          toast(`Starting backup job "${job.name}"...`, 'ok');
+          const res = await api('/api/rmm/backups/run', {
+            method: 'POST',
+            body: JSON.stringify({ job_id: job.id, node_id: job.node_id, target_id: job.target_id, source_paths: job.source_paths || [] })
+          });
+          if (res.status === 202 || res.data?.requires_approval) {
+            toast('Backup queued for operator approval (Hybrid policy)', 'warn');
+            fetchApprovals().catch(() => {});
+          } else if (res.ok && res.data?.ok) {
+            toast(res.data.summary || 'Backup snapshot completed', 'ok');
+          } else {
+            toast(res.data?.error || 'Backup run failed', 'danger');
+          }
+          loadBackupsView();
+        };
+      });
+      jt.querySelectorAll('[data-bkp-jdel]').forEach(btn => {
+        btn.onclick = async () => {
+          const res = await api('/api/rmm/backups/jobs/delete', { method: 'POST', body: JSON.stringify({ id: Number(btn.dataset.bkpJdel) }) });
+          if (res.ok) { toast('Backup job deleted', 'ok'); loadBackupsView(); }
+        };
+      });
+    }
+
+    const tt = $('bkp-targets-tbody');
+    if (tt) {
+      tt.innerHTML = targets.length ? targets.map(t => `<tr>
+        <td style="font-weight:600;color:var(--text);">${esc(t.name)}</td>
+        <td><span class="pill-neutral">${esc(t.provider)}</span></td>
+        <td class="mono" style="font-size:11.5px;">${esc(t.bucket || t.endpoint_url || '-')}</td>
+        <td class="mono" style="font-size:11.5px;color:var(--text-3);">${esc(t.access_key_masked || (t.has_secret_key ? 'Encrypted' : '-'))}</td>
+        <td style="text-align:right;"><button class="btn btn-xs btn-danger" data-bkp-tdel="${t.id}">Remove</button></td>
+      </tr>`).join('') : '<tr><td colspan="5" style="color:var(--text-3);padding:14px;">No cloud targets added yet.</td></tr>';
+      tt.querySelectorAll('[data-bkp-tdel]').forEach(btn => {
+        btn.onclick = async () => {
+          const res = await api('/api/rmm/backups/targets/delete', { method: 'POST', body: JSON.stringify({ id: Number(btn.dataset.bkpTdel) }) });
+          if (res.ok) { toast('Cloud target removed', 'ok'); loadBackupsView(); }
+        };
+      });
+    }
+
+    const rt = $('bkp-runs-tbody');
+    if (rt) {
+      rt.innerHTML = runs.length ? runs.map(x => {
+        const pill = x.status === 'ok' ? '<span class="pill-ok">OK</span>'
+          : x.status === 'awaiting_approval' ? '<span class="pill-warn">Pending</span>'
+          : '<span class="pill-danger">Failed</span>';
+        return `<tr>
+          <td class="mono" style="font-size:11.5px;color:var(--text);">${esc(x.snapshot_id || x.job_name)}</td>
+          <td class="mono" style="font-size:11.5px;">${esc(x.node_id)}</td>
+          <td>${pill}</td>
+          <td class="mono" style="font-size:11.5px;">${fmtBytesShort(x.bytes_backed_up)}</td>
+          <td class="mono" style="font-size:11px;color:var(--text-3);" title="${esc(x.sha256 || '')}">${esc((x.sha256 || '-').slice(0, 14))}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="5" style="color:var(--text-3);padding:14px;">No backup snapshots yet.</td></tr>';
+    }
+  }
+  if ($('bkp-refresh-btn')) $('bkp-refresh-btn').onclick = () => loadBackupsView();
+  if ($('bkp-run-master-btn')) $('bkp-run-master-btn').onclick = async () => {
+    const res = await api('/api/rmm/backups/run', { method: 'POST', body: JSON.stringify({ node_id: 'master', target_id: 0 }) });
+    if (res.ok && res.data?.ok) toast(res.data.summary || 'Master snapshot created', 'ok');
+    else toast(res.data?.error || 'Master backup failed', 'danger');
+    loadBackupsView();
+  };
+  if ($('bkp-t-save-btn')) $('bkp-t-save-btn').onclick = async () => {
+    const name = $('bkp-t-name')?.value.trim();
+    if (!name) return toast('Enter target name', 'warn');
+    const res = await api('/api/rmm/backups/targets/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        provider: $('bkp-t-provider')?.value || 's3',
+        endpoint_url: $('bkp-t-endpoint')?.value.trim() || '',
+        bucket: $('bkp-t-bucket')?.value.trim() || '',
+        access_key: $('bkp-t-ak')?.value.trim() || '',
+        secret_key: $('bkp-t-sk')?.value || '',
+        retention_days: Number($('bkp-t-ret')?.value) || 30,
+        enabled: true
+      })
+    });
+    if (res.ok && res.data?.ok) {
+      toast('Cloud backup target saved (credentials encrypted)', 'ok');
+      ['bkp-t-name', 'bkp-t-endpoint', 'bkp-t-bucket', 'bkp-t-ak', 'bkp-t-sk'].forEach(id => { if ($(id)) $(id).value = ''; });
+      loadBackupsView();
+    } else toast(res.data?.error || 'Failed to save target', 'danger');
+  };
+  if ($('bkp-j-save-btn')) $('bkp-j-save-btn').onclick = async () => {
+    const name = $('bkp-j-name')?.value.trim();
+    if (!name) return toast('Enter job name', 'warn');
+    const paths = ($('bkp-j-paths')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const res = await api('/api/rmm/backups/jobs/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        node_id: $('bkp-j-node')?.value || 'master',
+        target_id: Number($('bkp-j-target')?.value) || 0,
+        schedule_expr: $('bkp-j-sched')?.value || 'Daily 02:00',
+        retention_count: Number($('bkp-j-ret')?.value) || 14,
+        source_paths: paths,
+        enabled: true
+      })
+    });
+    if (res.ok && res.data?.ok) {
+      toast('Backup job created', 'ok');
+      if ($('bkp-j-name')) $('bkp-j-name').value = '';
+      loadBackupsView();
+    } else toast(res.data?.error || 'Failed to create backup job', 'danger');
+  };
+
+  let allTicketsCache = [];
+  let selectedTicketId = 0;
+  async function loadTicketsView() {
+    const r = await api('/api/rmm/tickets');
+    if (!r.ok || !r.data) return;
+    allTicketsCache = r.data.tickets || [];
+    const openCnt = allTicketsCache.filter(t => t.status === 'open').length;
+    const progCnt = allTicketsCache.filter(t => t.status === 'in_progress').length;
+    const critCnt = allTicketsCache.filter(t => (t.priority === 'critical' || t.priority === 'high') && t.status !== 'resolved' && t.status !== 'closed').length;
+    const resCnt = allTicketsCache.filter(t => t.status === 'resolved' || t.status === 'closed').length;
+    setNavCount('nav-tickets-badge', openCnt + progCnt, `${openCnt + progCnt} active tickets`);
+    if ($('tk-kpi-open')) $('tk-kpi-open').textContent = String(openCnt);
+    if ($('tk-kpi-progress')) $('tk-kpi-progress').textContent = String(progCnt);
+    if ($('tk-kpi-crit')) {
+      $('tk-kpi-crit').textContent = String(critCnt);
+      $('tk-kpi-crit').style.color = critCnt > 0 ? 'var(--danger)' : '';
+    }
+    if ($('tk-kpi-resolved')) $('tk-kpi-resolved').textContent = String(resCnt);
+
+    const nSel = $('tk-new-node');
+    if (nSel) {
+      const prev = nSel.value;
+      nSel.innerHTML = '<option value="">None (General)</option>' +
+        (state.nodes || []).map(n => `<option value="${esc(n.node_id)}">${esc(n.node_id)}</option>`).join('');
+      if (prev) nSel.value = prev;
+    }
+    renderTicketsList();
+  }
+  function renderTicketsList() {
+    const q = ($('tk-search')?.value || '').trim().toLowerCase();
+    const stF = $('tk-filter-status')?.value || 'all';
+    const prF = $('tk-filter-prio')?.value || 'all';
+    const filtered = allTicketsCache.filter(t => {
+      if (stF !== 'all' && t.status !== stF) return false;
+      if (prF !== 'all' && t.priority !== prF) return false;
+      if (q && !`${t.id} ${t.title} ${t.node_id} ${t.assignee} ${t.description}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if ($('tk-count-lbl')) $('tk-count-lbl').textContent = `${filtered.length} ticket${filtered.length === 1 ? '' : 's'}`;
+    const host = $('tk-list-host');
+    if (!host) return;
+    host.innerHTML = filtered.length ? filtered.map(t => {
+      const pCls = t.priority === 'critical' ? 'pill-danger' : t.priority === 'high' ? 'pill-warn' : 'pill-neutral';
+      const sCls = t.status === 'resolved' || t.status === 'closed' ? 'pill-ok' : t.status === 'in_progress' ? 'pill-warn' : 'pill-neutral';
+      return `<div class="ticket-row${t.id === selectedTicketId ? ' selected' : ''}" data-tk-id="${t.id}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+          <span style="font-weight:600;color:var(--text);font-size:13.5px;">#${t.id} · ${esc(t.title)}</span>
+          <span class="${pCls}">${esc(t.priority)}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--text-3);">
+          <span class="${sCls}">${esc(t.status)}</span>
+          ${t.node_id ? `<span class="mono">${esc(t.node_id)}</span>` : ''}
+          ${t.assignee ? `<span>→ ${esc(t.assignee)}</span>` : ''}
+          <span class="mono" style="margin-left:auto;">${esc((t.updated_at || t.created_at || '').slice(0, 16))}</span>
+        </div>
+      </div>`;
+    }).join('') : '<div style="padding:24px;text-align:center;color:var(--text-3);">No matching tickets.</div>';
+    host.querySelectorAll('[data-tk-id]').forEach(row => {
+      row.onclick = () => selectTicket(Number(row.dataset.tkId));
+    });
+  }
+  async function selectTicket(id) {
+    selectedTicketId = id;
+    renderTicketsList();
+    const t = allTicketsCache.find(x => x.id === id);
+    if (!t) {
+      $('tk-detail-empty')?.classList.remove('hidden');
+      $('tk-detail-body')?.classList.add('hidden');
+      return;
+    }
+    $('tk-detail-empty')?.classList.add('hidden');
+    $('tk-detail-body')?.classList.remove('hidden');
+    $('tk-det-id').textContent = `TICKET #${t.id} · Created by ${t.created_by || 'operator'}`;
+    $('tk-det-title').textContent = t.title || '';
+    const pp = $('tk-det-prio-pill');
+    pp.textContent = t.priority || 'medium';
+    pp.className = t.priority === 'critical' ? 'pill-danger' : t.priority === 'high' ? 'pill-warn' : 'pill-neutral';
+    $('tk-det-meta').innerHTML = [
+      t.node_id ? `<span class="node-meta-chip mono">Node: ${esc(t.node_id)}</span>` : '',
+      `<span class="node-meta-chip mono">Created: ${esc((t.created_at || '').slice(0, 19))}</span>`,
+      t.external_ref ? `<span class="node-meta-chip mono">PSA: ${esc(t.external_ref)}</span>` : ''
+    ].filter(Boolean).join('');
+    $('tk-det-desc').textContent = t.description || '(No description provided)';
+    $('tk-det-status').value = t.status || 'open';
+    $('tk-det-assignee').value = t.assignee || '';
+    await loadTicketComments(id);
+  }
+  async function loadTicketComments(id) {
+    const r = await api('/api/rmm/tickets/comments?ticket_id=' + encodeURIComponent(id));
+    const list = $('tk-comments-list');
+    if (!list) return;
+    const cmts = (r.ok && r.data?.comments) ? r.data.comments : [];
+    list.innerHTML = cmts.length ? cmts.map(c => `<div class="ticket-comment${c.internal_note ? ' internal' : ''}">
+      <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-3);margin-bottom:4px;">
+        <span style="font-weight:600;color:var(--text);">${esc(c.author)} <span style="font-weight:400;color:var(--text-3);">(${esc(c.author_role)}${c.internal_note ? ' · Internal' : ''})</span></span>
+        <span class="mono">${esc((c.created_at || '').slice(0, 19))}</span>
+      </div>
+      <div style="font-size:13px;color:var(--text-2);white-space:pre-wrap;">${esc(c.body)}</div>
+    </div>`).join('') : '<div style="font-size:12px;color:var(--text-3);padding:8px 0;">No comments yet.</div>';
+  }
+  ['tk-search', 'tk-filter-status', 'tk-filter-prio'].forEach(id => {
+    const el = $(id);
+    if (el) el.oninput = el.onchange = () => renderTicketsList();
+  });
+  if ($('tk-refresh-btn')) $('tk-refresh-btn').onclick = () => loadTicketsView();
+  if ($('tk-new-toggle-btn')) $('tk-new-toggle-btn').onclick = () => $('tk-create-card')?.classList.toggle('hidden');
+  if ($('tk-create-cancel')) $('tk-create-cancel').onclick = () => $('tk-create-card')?.classList.add('hidden');
+  if ($('tk-create-submit')) $('tk-create-submit').onclick = async () => {
+    const title = $('tk-new-title')?.value.trim();
+    if (!title) return toast('Enter ticket title', 'warn');
+    const res = await api('/api/rmm/tickets/create', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        node_id: $('tk-new-node')?.value || '',
+        priority: $('tk-new-prio')?.value || 'medium',
+        description: $('tk-new-desc')?.value.trim() || ''
+      })
+    });
+    if (res.ok && res.data?.ok) {
+      toast(`Ticket #${res.data.id} created`, 'ok');
+      $('tk-new-title').value = '';
+      $('tk-new-desc').value = '';
+      $('tk-create-card')?.classList.add('hidden');
+      await loadTicketsView();
+      selectTicket(res.data.id);
+    } else toast(res.data?.error || 'Failed to create ticket', 'danger');
+  };
+  if ($('tk-det-save-btn')) $('tk-det-save-btn').onclick = async () => {
+    if (!selectedTicketId) return;
+    const res = await api('/api/rmm/tickets/status', {
+      method: 'POST',
+      body: JSON.stringify({ id: selectedTicketId, status: $('tk-det-status').value, assignee: $('tk-det-assignee').value.trim() })
+    });
+    if (res.ok && res.data?.ok) { toast('Ticket updated', 'ok'); await loadTicketsView(); selectTicket(selectedTicketId); }
+    else toast(res.data?.error || 'Update failed', 'danger');
+  };
+  if ($('tk-det-del-btn')) $('tk-det-del-btn').onclick = async () => {
+    if (!selectedTicketId) return;
+    const res = await api('/api/rmm/tickets/delete', { method: 'POST', body: JSON.stringify({ id: selectedTicketId }) });
+    if (res.ok && res.data?.ok) { toast('Ticket deleted', 'ok'); selectedTicketId = 0; $('tk-detail-empty')?.classList.remove('hidden'); $('tk-detail-body')?.classList.add('hidden'); loadTicketsView(); }
+    else toast(res.data?.error || 'Delete failed', 'danger');
+  };
+  if ($('tk-comment-send')) $('tk-comment-send').onclick = async () => {
+    if (!selectedTicketId) return;
+    const body = $('tk-comment-input')?.value.trim();
+    if (!body) return toast('Enter a comment', 'warn');
+    const res = await api('/api/rmm/tickets/comment', {
+      method: 'POST',
+      body: JSON.stringify({ ticket_id: selectedTicketId, body, internal_note: !!$('tk-comment-internal')?.checked })
+    });
+    if (res.ok && res.data?.ok) {
+      $('tk-comment-input').value = '';
+      await loadTicketComments(selectedTicketId);
+    } else toast(res.data?.error || 'Failed to post comment', 'danger');
+  };
 
   (async function init() {
     try {

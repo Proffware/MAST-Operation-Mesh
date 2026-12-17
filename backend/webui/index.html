@@ -9,85 +9,99 @@
 :root {
   color-scheme: dark;
 
-  /* ZEMİN: sıcak siyah */
-  --bg:        #0B0A08;
-  --surface:   #131210;
-  --surface-2: #1B1916;
-  --border:    #2E2B25;
-  --border-hi: #5A5548;
+  /* Apple-inspired OLED Dark Surfaces — zero nested cards, hairline separation only */
+  --bg:        #000000;
+  --surface:   #121214;
+  --surface-2: #1C1C1F;
+  --border:    rgba(255, 255, 255, 0.08);
+  --border-hi: rgba(255, 255, 255, 0.16);
+  --divider:   rgba(255, 255, 255, 0.06);
 
-  /* KREM: tek vurgu ve metin hiyerarşisi */
-  --cream:     #F3EBDA;
-  --cream-hi:  #FFF7E6;
-  --text:      #F3EBDA;
-  --text-2:    #CFC6B2;
-  --text-3:    #9A9282;
-  --text-4:    #6B6558;
-  --text-meta: #B5AD9C;
-  --on-cream:  #0B0A08;
-  --corner-accent: rgba(243, 235, 218, 0.52);
+  /* Crisp Apple Typography Hierarchy */
+  --cream:     #F5F5F7;
+  --cream-hi:  #FFFFFF;
+  --text:      #F5F5F7;
+  --text-2:    #D1D1D6;
+  --text-3:    #8E8E93;
+  --text-4:    #636366;
+  --text-meta: #98989D;
+  --on-cream:  #000000;
+  --corner-accent: rgba(10, 132, 255, 0.55);
 
-  /* DURUM: sadece uyarı ve hata, sadece gerektiğinde */
-  --warn:      #E0A83A;
-  --danger:    #E5533D;
+  /* Apple System Semantic Colors (restrained, clean, zero neon glow) */
+  --ok:        #30D158;
+  --ok-soft:   rgba(48, 209, 88, 0.12);
+  --ok-border: rgba(48, 209, 88, 0.28);
+  --accent:    #0A84FF;
+  --accent-bright: #409CFF;
+  --accent-mid: #0A84FF;
+  --accent-soft: rgba(10, 132, 255, 0.12);
+  --accent-border: rgba(10, 132, 255, 0.30);
+  --warn:      #FF9F0A;
+  --warn-soft: rgba(255, 159, 10, 0.12);
+  --warn-border: rgba(255, 159, 10, 0.30);
+  --danger:    #FF453A;
+  --danger-soft: rgba(255, 69, 58, 0.12);
+  --danger-border: rgba(255, 69, 58, 0.30);
 
-  /* Legacy alias mappings so any remaining references stay strictly in palette */
+  /* Legacy alias mappings */
   --elevated: var(--surface-2);
   --elevated-2: var(--surface-2);
-  --hairline: var(--border);
+  --hairline: var(--divider);
   --hairline-strong: var(--border);
   --muted: var(--text-3);
   --zero: var(--text-4);
   --text-strong: var(--text);
-  --accent: var(--cream);
-  --accent-bright: var(--cream);
-  --accent-mid: var(--cream);
-  --accent-soft: var(--surface-2);
-  --accent-border: var(--border-hi);
-  --ok: var(--cream);
-  --ok-text: var(--text);
-  --ok-soft: var(--surface-2);
-  --ok-border: var(--border);
+  --ok-text: var(--ok);
   --warn-text: var(--warn);
-  --warn-soft: var(--surface-2);
-  --warn-border: var(--warn);
   --danger-text: var(--danger);
-  --danger-soft: var(--surface-2);
-  --danger-border: var(--danger);
 
-  /* Geometry (G2 Squircle + strict 2-tier pill heights) */
-  --badge-h: 26px;
+  /* Smooth Apple Concentric Squircle Geometry (R_outer = 20px, pad = 20px, R_inner = 10px) */
+  --badge-h: 24px;
   --chip-h: 34px;
-  --r-xl: 14px;
-  --r-lg: 12px;
-  --r-md: 10px;
-  --r-sm: 8px;
+  --r-xl: 22px;
+  --r-lg: 20px;
+  --r-md: 12px;
+  --r-sm: 10px;
   --r-pill: 999px;
 
-  --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg:        #F3EBDA;
-  --surface:   #FAF5E9;
-  --surface-2: #EAE1CC;
-  --border:    #D3C8AE;
-  --border-hi: #8E846F;
+  --bg:        #F5F5F7;
+  --surface:   #FFFFFF;
+  --surface-2: #F2F2F7;
+  --border:    rgba(0, 0, 0, 0.08);
+  --border-hi: rgba(0, 0, 0, 0.16);
+  --divider:   rgba(0, 0, 0, 0.06);
 
-  --cream:     #0B0A08;
-  --cream-hi:  #26231D;
-  --text:      #0B0A08;
-  --text-2:    #2C2821;
-  --text-3:    #6B6558;
-  --text-4:    #9A9282;
-  --text-meta: #524C40;
-  --on-cream:  #F3EBDA;
-  --corner-accent: rgba(11, 10, 8, 0.46);
+  --cream:     #1D1D1F;
+  --cream-hi:  #000000;
+  --text:      #1D1D1F;
+  --text-2:    #424245;
+  --text-3:    #6E6E73;
+  --text-4:    #86868B;
+  --text-meta: #6E6E73;
+  --on-cream:  #FFFFFF;
+  --corner-accent: rgba(0, 113, 227, 0.45);
 
-  --warn:      #B87D14;
-  --danger:    #C73C28;
+  --ok:        #248A3D;
+  --ok-soft:   rgba(36, 138, 61, 0.10);
+  --ok-border: rgba(36, 138, 61, 0.25);
+  --accent:    #0071E3;
+  --accent-bright: #0077ED;
+  --accent-mid: #0071E3;
+  --accent-soft: rgba(0, 113, 227, 0.10);
+  --accent-border: rgba(0, 113, 227, 0.28);
+  --warn:      #B25000;
+  --warn-soft: rgba(178, 80, 0, 0.10);
+  --warn-border: rgba(178, 80, 0, 0.28);
+  --danger:    #D70015;
+  --danger-soft: rgba(215, 0, 21, 0.10);
+  --danger-border: rgba(215, 0, 21, 0.28);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1099,6 +1113,180 @@ table.data-table tr:hover td { background: var(--surface-2); }
   border: 1px solid var(--danger); border-radius: var(--r-sm);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
 }
+/* ==================== APPLE MINIMAL-MAXIMAL: ZERO NESTED CARDS ==================== */
+.sidebar { background: rgba(18, 18, 20, 0.78) !important; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px); border-right: 1px solid var(--divider) !important; }
+:root[data-theme="light"] .sidebar { background: rgba(255, 255, 255, 0.82) !important; }
+.topbar { background: rgba(0, 0, 0, 0.72) !important; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-bottom: 1px solid var(--divider) !important; }
+:root[data-theme="light"] .topbar { background: rgba(245, 245, 247, 0.82) !important; }
+.page-heading { font-size: 18px !important; font-weight: 600 !important; letter-spacing: -0.025em !important; }
+
+/* Unified Single-Surface Apple KPI Strip — concentric 20px outer radius, flush active tile */
+.kpi-grid {
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 20px !important;
+  gap: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+}
+.kpi-tile {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  padding: 18px 22px !important;
+  position: relative;
+}
+.kpi-tile + .kpi-tile::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 20%;
+  bottom: 20%;
+  width: 1px;
+  background: var(--divider);
+}
+.kpi-tile.alert-active { background: var(--warn-soft) !important; border: none !important; }
+.kpi-val { font-size: 28px !important; font-weight: 600 !important; letter-spacing: -0.03em !important; line-height: 1.15 !important; }
+.kpi-label { font-size: 11px !important; font-weight: 500 !important; letter-spacing: 0.04em !important; color: var(--text-3) !important; }
+
+/* Top-level Node Cards & Panels: True Apple Concentric Radii (R_outer=20px, pad=20px, inner=10px) */
+.card { border-radius: 20px !important; padding: 20px !important; }
+.node-card {
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 20px !important;
+  padding: 20px !important;
+  transition: border-color .18s ease, background .18s ease;
+}
+.node-grid { gap: 16px !important; }
+.dash-main { gap: 16px !important; }
+.seg-control { border-radius: 12px !important; padding: 3px !important; }
+.seg-control .seg-btn, .seg-thumb { border-radius: 9px !important; }
+.input, .select, .btn { border-radius: 10px !important; }
+.btn-primary { border-radius: 999px !important; }
+.nav-item { border-radius: 10px !important; }
+.node-card:hover { border-color: var(--border-hi) !important; }
+.node-card.selected { border-color: rgba(255, 255, 255, 0.28) !important; }
+:root[data-theme="light"] .node-card.selected { border-color: rgba(0, 113, 227, 0.45) !important; }
+.node-card.offline { background: rgba(18, 18, 20, 0.55) !important; border-style: solid !important; border-color: var(--divider) !important; opacity: 0.82; }
+:root[data-theme="light"] .node-card.offline { background: rgba(255, 255, 255, 0.65) !important; }
+.status-svg.online { color: var(--ok) !important; }
+.bar-fill, .prog-fill { background: var(--accent) !important; }
+.bar-fill.warn, .prog-fill.warn { background: var(--warn) !important; }
+.bar-fill.danger, .prog-fill.danger { background: var(--danger) !important; }
+
+/* Borderless 3-column typographic metrics (NO card-in-card!) */
+.node-metrics-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  padding: 16px 0 14px;
+  margin: 12px 0 0;
+  border-top: 1px solid var(--divider);
+}
+.node-metric-box { background: transparent !important; border: none !important; padding: 0 !important; border-radius: 0 !important; }
+.node-metric-lbl { font-size: 11px; font-weight: 500; letter-spacing: 0.03em; color: var(--text-3); display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; }
+.node-metric-val { font-size: 20px; font-weight: 600; letter-spacing: -0.025em; color: var(--text); margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.node-metric-bar { height: 3px; border-radius: 99px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+:root[data-theme="light"] .node-metric-bar { background: rgba(0, 0, 0, 0.08); }
+.node-metric-bar > i { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width .25s ease; }
+.node-metric-bar.warn > i { background: var(--warn); }
+.node-metric-bar.danger > i { background: var(--danger); }
+
+/* Clean borderless inline metadata line (NO pill boxes!) */
+.node-meta-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 10px 0;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+  border-top: 1px solid var(--divider);
+}
+.node-meta-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0; border-radius: 0; background: transparent; border: none; color: var(--text-3); font-size: 12px; }
+
+/* Zero-box Disclosure Row inside Node Cards */
+.hw-tree { margin: 0 !important; gap: 0 !important; border-top: 1px solid var(--divider); }
+.hw-branch { background: transparent !important; border: none !important; border-radius: 0 !important; }
+.hw-branch-head { padding: 10px 0 !important; background: transparent !important; }
+.hw-branch-head:hover { background: transparent !important; color: var(--text) !important; }
+.hw-branch-body { padding: 4px 0 12px !important; border-top: none !important; }
+
+/* Zero-box Offline Banner */
+.offline-metrics-banner {
+  background: transparent !important;
+  border: none !important;
+  border-top: 1px solid var(--divider) !important;
+  border-radius: 0 !important;
+  padding: 16px 0 !important;
+  margin: 12px 0 0 !important;
+}
+
+/* Clean Node Card Footer Actions */
+.node-actions {
+  border-top: 1px solid var(--divider) !important;
+  padding-top: 12px !important;
+  margin-top: 4px !important;
+  gap: 4px !important;
+}
+.node-actions .btn {
+  background: transparent !important;
+  border: none !important;
+  color: var(--text-2) !important;
+  padding: 6px 10px !important;
+  border-radius: var(--r-sm) !important;
+  font-size: 12.5px !important;
+  font-weight: 500 !important;
+}
+.node-actions .btn:hover { background: var(--surface-2) !important; color: var(--text) !important; }
+.node-actions .btn-primary {
+  background: var(--cream) !important;
+  color: var(--on-cream) !important;
+  padding: 6px 14px !important;
+  border-radius: var(--r-pill) !important;
+}
+.node-actions .btn-danger:hover { background: var(--danger-soft) !important; color: var(--danger) !important; }
+
+/* Zero-box Activity List */
+.activity-panel { background: var(--surface) !important; border: 1px solid var(--border) !important; border-radius: 20px !important; padding: 20px !important; }
+.activity-list { gap: 0 !important; }
+.activity-item {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid var(--divider) !important;
+  border-radius: 0 !important;
+  padding: 11px 0 !important;
+}
+.activity-item:last-child { border-bottom: none !important; }
+.fleet-mini {
+  background: transparent !important;
+  border: none !important;
+  border-top: 1px solid var(--divider) !important;
+  border-radius: 0 !important;
+  padding: 12px 4px 4px !important;
+}
+
+/* Primary Buttons: Crisp Apple Pill */
+.btn-primary { border-radius: var(--r-pill) !important; font-weight: 500 !important; letter-spacing: -0.01em; }
+.nav-item.active { background: var(--surface-2) !important; color: var(--text) !important; box-shadow: none !important; font-weight: 600 !important; }
+
+/* Clean Status Pills (text-first, ultra subtle) */
+.pill-ok { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; background: var(--ok-soft); color: var(--ok); }
+.pill-warn { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; background: var(--warn-soft); color: var(--warn); }
+.pill-danger { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; background: var(--danger-soft); color: var(--danger); }
+.pill-neutral { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill); font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--text-3); }
+
+/* Tickets Split-Pane (Flat hairlines, zero nested cards) */
+.ticket-split { display: grid; grid-template-columns: minmax(340px, 1.15fr) minmax(360px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .ticket-split { grid-template-columns: 1fr; } }
+.ticket-row { padding: 13px 16px; border-bottom: 1px solid var(--divider); cursor: pointer; transition: background .12s; }
+.ticket-row:hover { background: var(--surface-2); }
+.ticket-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.ticket-comment { padding: 10px 0; border-bottom: 1px solid var(--divider); }
+.ticket-comment:last-child { border-bottom: none; }
+.ticket-comment.internal { padding: 10px 12px; border-radius: var(--r-sm); background: var(--warn-soft); border-bottom: none; margin: 6px 0; }
 </style>
 </head>
 <body>
@@ -1250,8 +1438,21 @@ table.data-table tr:hover td { background: var(--surface-2); }
       <button class="nav-item" data-view="rmm-patches">
         <span class="nav-left">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-          Patches &amp; Software
+          Patch Management
         </span>
+      </button>
+      <button class="nav-item" data-view="rmm-backups">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/></svg>
+          Cloud Backup
+        </span>
+      </button>
+      <button class="nav-item" data-view="rmm-tickets">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2M13 17v2M13 11v2"/></svg>
+          Tickets
+        </span>
+        <span class="nav-count" id="nav-tickets-badge" data-value="0" title="Open tickets">0</span>
       </button>
       <button class="nav-item" data-view="rmm-auto">
         <span class="nav-left">
@@ -1277,30 +1478,8 @@ table.data-table tr:hover td { background: var(--surface-2); }
       </button>
     </div>
 
-    <div class="sidebar-footer">
-      <div class="fleet-mini">
-        <div class="fleet-mini-row">
-          <span style="display:flex;align-items:center;gap:7px;"><span id="master-dot"><svg class="status-svg online" viewBox="0 0 12 12" shape-rendering="geometricPrecision" aria-hidden="true"><circle cx="6" cy="6" r="4" fill="currentColor"/></svg></span><span id="master-host-label">Master</span></span>
-          <span class="mono" style="color:var(--text-3);font-size:11px;">mTLS</span>
-        </div>
-        <div class="fleet-mini-row" id="master-quota-row" title="Connected and registered nodes (free, open source, no device limit)">
-          <span>Nodes</span>
-          <span class="mono" id="master-quota-label" style="color:var(--text)">0</span>
-        </div>
-        <div class="fleet-mini-row" title="AI agent execution policy configured on Master">
-          <span>AI Policy</span>
-          <span class="mono" id="sidebar-policy-label" style="color:var(--text-3)">Restricted</span>
-        </div>
-        <div class="fleet-mini-row" title="Signed-in operator identity and RBAC role">
-          <span>Operator</span>
-          <span class="mono" id="sidebar-role-label" style="color:var(--text)">admin · admin</span>
-        </div>
-        <div class="fleet-mini-row" title="Origin command signing authority verified by edge agents">
-          <span>Authority</span>
-          <span class="mono" style="color:var(--text)">ECDSA P-256</span>
-        </div>
-      </div>
-      <button id="logout-btn" class="btn btn-sm" style="width:100%;">Sign Out</button>
+    <div class="sidebar-footer" style="border-top:1px solid var(--divider);padding-top:12px;">
+      <button id="logout-btn" class="btn btn-sm" style="width:100%;background:transparent;border:none;color:var(--text-3);">Sign Out</button>
     </div>
   </aside>
 
@@ -1315,8 +1494,9 @@ table.data-table tr:hover td { background: var(--surface-2); }
         </div>
       </div>
       <div class="topbar-right">
+        <button id="topbar-theme-btn" class="btn btn-sm" title="Switch Dark / Light theme">Theme</button>
         <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-3);cursor:pointer;">
-          <input type="checkbox" id="auto-sync-toggle" checked style="accent-color:var(--cream);">
+          <input type="checkbox" id="auto-sync-toggle" checked style="accent-color:var(--accent);">
           Auto Sync (5s)
         </label>
         <button id="global-sync-btn" class="btn btn-primary btn-sm">Sync All</button>
@@ -2153,8 +2333,28 @@ table.data-table tr:hover td { background: var(--surface-2); }
         </div>
       </section>
 
-      <!-- 11. RMM: PATCHES, SOFTWARE DEPLOY, INVENTORY & SECURITY -->
+      <!-- 11. RMM: PATCH MANAGEMENT, SOFTWARE DEPLOY, INVENTORY & SECURITY -->
       <section id="view-rmm-patches" class="view">
+        <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
+          <div class="kpi-tile"><div class="kpi-label">Compliant Nodes</div><div class="kpi-val" id="pm-kpi-compliant">0 / 0</div><div class="kpi-sub" id="pm-kpi-scanned">0 scanned</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Missing Critical</div><div class="kpi-val" id="pm-kpi-critical">0</div><div class="kpi-sub">Security &amp; kernel updates</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Total Pending</div><div class="kpi-val" id="pm-kpi-pending">0</div><div class="kpi-sub">Across scanned fleet</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Fleet Action</div><div style="display:flex;gap:8px;margin-top:8px;"><button id="pm-scan-all-btn" class="btn btn-primary btn-sm">Scan All Online</button><button id="pm-refresh-matrix-btn" class="btn btn-sm">Refresh</button></div></div>
+        </div>
+
+        <div class="card" style="padding:0;overflow:hidden;margin-bottom:14px;">
+          <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <span class="overline">Fleet Patch Compliance Matrix</span>
+            <span style="font-size:12px;color:var(--text-3);">Mutating installs &amp; reboots enforce Master Policy Gate</span>
+          </div>
+          <div class="table-scroll" style="max-height:260px;">
+            <table class="data-table">
+              <thead><tr><th>Node</th><th>Status</th><th>Compliance</th><th>Critical</th><th>Pending</th><th>Last Scan</th><th style="text-align:right;">Actions</th></tr></thead>
+              <tbody id="pm-matrix-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="toolbar">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;width:100%;">
             <label class="field-label" for="rmm-ops-node" style="margin:0;">Target Node</label>
@@ -2241,6 +2441,215 @@ table.data-table tr:hover td { background: var(--surface-2); }
               <thead><tr><th>Node</th><th>Collected At</th><th>Summary</th></tr></thead>
               <tbody id="rmm-snaps-tbody"></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 11b. RMM: CLOUD BACKUP (S3 / R2 / B2 / WASABI / SFTP / NAS + SNAPSHOTS) -->
+      <section id="view-rmm-backups" class="view">
+        <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
+          <div class="kpi-tile"><div class="kpi-label">Cloud Targets</div><div class="kpi-val" id="bkp-kpi-targets">0</div><div class="kpi-sub">DPAPI-encrypted credentials</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Backup Jobs</div><div class="kpi-val" id="bkp-kpi-jobs">0</div><div class="kpi-sub">Master &amp; fleet endpoints</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Verified Snapshots</div><div class="kpi-val" id="bkp-kpi-runs">0</div><div class="kpi-sub" id="bkp-kpi-ok-rate">SHA-256 verified</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Master DB Backup</div><div style="display:flex;gap:8px;margin-top:8px;"><button id="bkp-run-master-btn" class="btn btn-primary btn-sm">Snapshot Master Now</button><button id="bkp-refresh-btn" class="btn btn-sm">Refresh</button></div></div>
+        </div>
+
+        <div class="rmm-grid-2" style="margin-bottom:14px;">
+          <div class="card">
+            <div class="overline" style="margin-bottom:10px;">Add Cloud / Offsite Backup Target</div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="bkp-t-name">Target Name</label><input id="bkp-t-name" class="input input-sm" placeholder="Backblaze B2 / Cloudflare R2 / Home NAS"></div>
+              <div>
+                <label class="field-label" for="bkp-t-provider">Provider</label>
+                <select id="bkp-t-provider" class="select select-sm">
+                  <option value="s3">AWS S3 / S3-Compatible</option>
+                  <option value="r2">Cloudflare R2</option>
+                  <option value="b2">Backblaze B2</option>
+                  <option value="wasabi">Wasabi</option>
+                  <option value="sftp">SFTP / SSH</option>
+                  <option value="local_nas">Local NAS / SMB</option>
+                </select>
+              </div>
+            </div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="bkp-t-endpoint">Endpoint URL / Path</label><input id="bkp-t-endpoint" class="input input-sm mono" placeholder="https://s3.us-west-004.backblazeb2.com"></div>
+              <div><label class="field-label" for="bkp-t-bucket">Bucket / Share</label><input id="bkp-t-bucket" class="input input-sm mono" placeholder="mast-backups"></div>
+            </div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="bkp-t-ak">Access Key</label><input id="bkp-t-ak" class="input input-sm mono" placeholder="AKIA..."></div>
+              <div><label class="field-label" for="bkp-t-sk">Secret Key (Encrypted at rest)</label><input id="bkp-t-sk" type="password" class="input input-sm mono" placeholder="••••••••"></div>
+              <div><label class="field-label" for="bkp-t-ret">Retention (days)</label><input id="bkp-t-ret" type="number" class="input input-sm mono" value="30"></div>
+            </div>
+            <button id="bkp-t-save-btn" class="btn btn-primary btn-sm">Save Target</button>
+          </div>
+
+          <div class="card">
+            <div class="overline" style="margin-bottom:10px;">Create Endpoint / Master Backup Job</div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="bkp-j-name">Job Name</label><input id="bkp-j-name" class="input input-sm" placeholder="Nightly Configs &amp; Projects"></div>
+              <div><label class="field-label" for="bkp-j-node">Source Node</label><select id="bkp-j-node" class="select select-sm"></select></div>
+            </div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="bkp-j-target">Destination Target</label><select id="bkp-j-target" class="select select-sm"></select></div>
+              <div>
+                <label class="field-label" for="bkp-j-sched">Schedule</label>
+                <select id="bkp-j-sched" class="select select-sm">
+                  <option value="Daily 02:00">Daily 02:00</option>
+                  <option value="Daily 04:00">Daily 04:00</option>
+                  <option value="Weekly Sun 03:00">Weekly Sun 03:00</option>
+                  <option value="Manual">Manual Only</option>
+                </select>
+              </div>
+              <div><label class="field-label" for="bkp-j-ret">Keep Snapshots</label><input id="bkp-j-ret" type="number" class="input input-sm mono" value="14"></div>
+            </div>
+            <div style="margin-bottom:8px;">
+              <label class="field-label" for="bkp-j-paths">Source Paths (one per line)</label>
+              <textarea id="bkp-j-paths" class="textarea mono" rows="2" placeholder="C:\Users\Admin\Documents&#10;/etc/nginx"></textarea>
+            </div>
+            <button id="bkp-j-save-btn" class="btn btn-primary btn-sm">Create Backup Job</button>
+          </div>
+        </div>
+
+        <div class="card" style="padding:0;overflow:hidden;margin-bottom:14px;">
+          <div style="padding:11px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
+            <span class="overline">Configured Backup Jobs</span>
+            <span style="font-size:12px;color:var(--text-3);">Runs through Policy Gate (Hybrid approval supported)</span>
+          </div>
+          <div class="table-scroll" style="max-height:220px;">
+            <table class="data-table">
+              <thead><tr><th>Job</th><th>Node</th><th>Target</th><th>Schedule</th><th>Last Status</th><th>Last Size</th><th style="text-align:right;">Actions</th></tr></thead>
+              <tbody id="bkp-jobs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="rmm-grid-2">
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div style="padding:11px 16px;border-bottom:1px solid var(--border);"><span class="overline">Cloud Storage Targets</span></div>
+            <div class="table-scroll" style="max-height:220px;">
+              <table class="data-table">
+                <thead><tr><th>Name</th><th>Provider</th><th>Bucket / Endpoint</th><th>Key</th><th></th></tr></thead>
+                <tbody id="bkp-targets-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div style="padding:11px 16px;border-bottom:1px solid var(--border);"><span class="overline">Snapshot History (SHA-256)</span></div>
+            <div class="table-scroll" style="max-height:220px;">
+              <table class="data-table">
+                <thead><tr><th>Snapshot</th><th>Node</th><th>Status</th><th>Size</th><th>SHA-256</th></tr></thead>
+                <tbody id="bkp-runs-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 11c. RMM: FIRST-CLASS TICKETS (MASTER-DETAIL + COMMENTS + PSA) -->
+      <section id="view-rmm-tickets" class="view">
+        <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
+          <div class="kpi-tile"><div class="kpi-label">Open Tickets</div><div class="kpi-val" id="tk-kpi-open">0</div><div class="kpi-sub">Needs triage</div></div>
+          <div class="kpi-tile"><div class="kpi-label">In Progress</div><div class="kpi-val" id="tk-kpi-progress">0</div><div class="kpi-sub">Active investigation</div></div>
+          <div class="kpi-tile"><div class="kpi-label">High / Critical</div><div class="kpi-val" id="tk-kpi-crit">0</div><div class="kpi-sub">Priority SLA</div></div>
+          <div class="kpi-tile"><div class="kpi-label">Resolved</div><div class="kpi-val" id="tk-kpi-resolved">0</div><div class="kpi-sub">Completed items</div></div>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:14px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%;">
+            <input id="tk-search" class="input input-sm" style="width:240px;" placeholder="Search tickets, nodes, assignee...">
+            <select id="tk-filter-status" class="select select-sm" style="width:150px;">
+              <option value="all">All Statuses</option>
+              <option value="open">Open</option>
+              <option value="in_progress">In Progress</option>
+              <option value="resolved">Resolved</option>
+              <option value="closed">Closed</option>
+            </select>
+            <select id="tk-filter-prio" class="select select-sm" style="width:140px;">
+              <option value="all">All Priorities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <button id="tk-new-toggle-btn" class="btn btn-primary btn-sm" style="margin-left:auto;">+ New Ticket</button>
+            <button id="tk-refresh-btn" class="btn btn-sm">Refresh</button>
+          </div>
+        </div>
+
+        <div id="tk-create-card" class="card hidden" style="margin-bottom:14px;">
+          <div class="overline" style="margin-bottom:10px;">Create Support / Incident Ticket</div>
+          <div class="rmm-form-row" style="margin-bottom:8px;">
+            <div><label class="field-label" for="tk-new-title">Title</label><input id="tk-new-title" class="input input-sm" placeholder="Disk SMART warning on NAS-VAULT-01"></div>
+            <div><label class="field-label" for="tk-new-node">Linked Node</label><select id="tk-new-node" class="select select-sm"></select></div>
+            <div>
+              <label class="field-label" for="tk-new-prio">Priority</label>
+              <select id="tk-new-prio" class="select select-sm">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+                <option value="critical">Critical (Auto-sync PSA)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-bottom:10px;">
+            <label class="field-label" for="tk-new-desc">Description</label>
+            <textarea id="tk-new-desc" class="textarea" rows="3" placeholder="Describe the issue, symptoms, or requested maintenance..."></textarea>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="tk-create-submit" class="btn btn-primary btn-sm">Create Ticket</button>
+            <button id="tk-create-cancel" class="btn btn-sm">Cancel</button>
+          </div>
+        </div>
+
+        <div class="ticket-split">
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div style="padding:11px 15px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;">
+              <span class="overline">Ticket Queue</span>
+              <span class="mono" id="tk-count-lbl" style="font-size:11.5px;color:var(--text-3);">0 tickets</span>
+            </div>
+            <div id="tk-list-host" style="max-height:540px;overflow-y:auto;"></div>
+          </div>
+
+          <div class="card" id="tk-detail-card">
+            <div id="tk-detail-empty" style="color:var(--text-3);padding:32px 12px;text-align:center;">
+              Select a ticket from the queue to view details, update status, or add resolution comments.
+            </div>
+            <div id="tk-detail-body" class="hidden">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:10px;">
+                <div>
+                  <div class="mono" id="tk-det-id" style="font-size:11.5px;color:var(--text-3);"></div>
+                  <h3 id="tk-det-title" style="font-size:16px;font-weight:600;color:var(--text);margin-top:2px;"></h3>
+                </div>
+                <span id="tk-det-prio-pill" class="pill-neutral">medium</span>
+              </div>
+              <div id="tk-det-meta" class="node-meta-strip" style="margin-bottom:12px;"></div>
+              <div id="tk-det-desc" style="padding:10px 12px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-size:13px;white-space:pre-wrap;margin-bottom:12px;"></div>
+              <div class="rmm-form-row" style="margin-bottom:14px;">
+                <div>
+                  <label class="field-label" for="tk-det-status">Status</label>
+                  <select id="tk-det-status" class="select select-sm">
+                    <option value="open">Open</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="resolved">Resolved</option>
+                    <option value="closed">Closed</option>
+                  </select>
+                </div>
+                <div><label class="field-label" for="tk-det-assignee">Assignee</label><input id="tk-det-assignee" class="input input-sm" placeholder="operator"></div>
+                <button id="tk-det-save-btn" class="btn btn-primary btn-sm">Update</button>
+                <button id="tk-det-del-btn" class="btn btn-danger btn-sm">Delete</button>
+              </div>
+              <div class="overline" style="margin-bottom:8px;">Activity &amp; Comments</div>
+              <div id="tk-comments-list" style="max-height:220px;overflow-y:auto;margin-bottom:10px;"></div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <textarea id="tk-comment-input" class="textarea" rows="2" placeholder="Add a resolution note or comment..."></textarea>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-3);cursor:pointer;">
+                    <input type="checkbox" id="tk-comment-internal" style="accent-color:var(--warn);"> Internal technician note
+                  </label>
+                  <button id="tk-comment-send" class="btn btn-primary btn-sm">Post Comment</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>

@@ -1063,6 +1063,110 @@ void set_test_update_binary_path_override(const std::filesystem::path& path) {
     g_test_update_binary_override = path;
 }
 
+ActionResult handle_backup_run(const nlohmann::json& params) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> src_paths;
+    if (params.contains("source_paths") && params["source_paths"].is_array()) {
+        for (const auto& p : params["source_paths"]) {
+            if (p.is_string() && !p.get<std::string>().empty()) {
+                src_paths.push_back(p.get<std::string>());
+            }
+        }
+    }
+    if (src_paths.empty()) {
+        return make_rmm_res("backup.run", false, 2, "No source_paths specified", "", "source_paths array is required", {}, true);
+    }
+    if (src_paths.size() > 32) {
+        return make_rmm_res("backup.run", false, 2, "Too many source_paths (max 32)", "", "source_paths exceeds limit", {}, true);
+    }
+
+    std::vector<std::string> existing_paths;
+    int file_count = 0;
+    for (const auto& raw : src_paths) {
+        std::error_code ec;
+        const fs::path fp(raw);
+        if (!fs::exists(fp, ec)) continue;
+        existing_paths.push_back(fs::weakly_canonical(fp, ec).string());
+        if (fs::is_regular_file(fp, ec)) {
+            ++file_count;
+        } else if (fs::is_directory(fp, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(fp, fs::directory_options::skip_permission_denied, ec)) {
+                if (entry.is_regular_file(ec)) ++file_count;
+                if (file_count >= 50000) break;
+            }
+        }
+    }
+    if (existing_paths.empty()) {
+        return make_rmm_res("backup.run", false, 1, "None of the requested backup source paths exist on this host", "", "No existing source paths");
+    }
+
+    const auto now_ep = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::string snap_id = "snap_" + std::to_string(now_ep);
+    std::error_code ec;
+    fs::path out_dir = fs::current_path(ec) / ".mast_backups";
+    if (params.contains("dest_dir") && params["dest_dir"].is_string() && !params["dest_dir"].get<std::string>().empty()) {
+        out_dir = fs::path(params["dest_dir"].get<std::string>());
+    }
+    fs::create_directories(out_dir, ec);
+    if (ec) {
+        return make_rmm_res("backup.run", false, 1, "Failed to create backup directory", "", ec.message());
+    }
+
+#ifdef _WIN32
+    const fs::path archive_path = out_dir / (snap_id + ".zip");
+    std::ostringstream ps;
+    ps << "$ErrorActionPreference='Stop'; $paths = @(";
+    for (std::size_t i = 0; i < existing_paths.size(); ++i) {
+        if (i > 0) ps << ",";
+        ps << "'" << ps_escape_single(existing_paths[i]) << "'";
+    }
+    ps << "); Compress-Archive -Path $paths -DestinationPath '" << ps_escape_single(archive_path.string()) << "' -CompressionLevel Optimal -Force;";
+    const auto sh = run_powershell_stdin(ps.str(), 240);
+    if (!sh.ok || !fs::is_regular_file(archive_path, ec)) {
+        return make_rmm_res("backup.run", false, sh.exit_code != 0 ? sh.exit_code : 1,
+                            "Backup archive creation failed", sh.stdout_text,
+                            sh.error.empty() ? sh.stderr_text : sh.error);
+    }
+#else
+    const fs::path archive_path = out_dir / (snap_id + ".tar.gz");
+    std::ostringstream cmd;
+    cmd << "tar -czf '" << archive_path.string() << "'";
+    for (const auto& ep : existing_paths) {
+        if (ep.find('\'') != std::string::npos) continue;
+        cmd << " '" << ep << "'";
+    }
+    const auto sh = run_timed_shell(cmd.str(), 240);
+    if (!sh.ok || !fs::is_regular_file(archive_path, ec)) {
+        return make_rmm_res("backup.run", false, sh.exit_code != 0 ? sh.exit_code : 1,
+                            "Backup archive creation failed", sh.stdout_text,
+                            sh.error.empty() ? sh.stderr_text : sh.error);
+    }
+#endif
+
+    const std::uint64_t bytes = fs::file_size(archive_path, ec);
+    std::string sha256;
+    {
+        std::ifstream ifs(archive_path, std::ios::binary);
+        if (ifs) {
+            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            sha256 = crypto::sha256_hex(content);
+        }
+    }
+    const nlohmann::json data = {
+        {"snapshot_id", snap_id},
+        {"archive_path", archive_path.string()},
+        {"bytes_backed_up", bytes},
+        {"files_count", file_count},
+        {"sha256", sha256},
+        {"source_paths", existing_paths}
+    };
+    const std::string summary = "Backup snapshot " + snap_id + " created (" +
+                                std::to_string(file_count) + " files, " +
+                                std::to_string(bytes / 1024) + " KB)";
+    return make_rmm_res("backup.run", true, 0, summary, data.dump(2), "", data);
+}
+
 std::optional<ActionResult> dispatch_rmm_action(
     const std::string& action,
     const nlohmann::json& params) {
@@ -1078,6 +1182,7 @@ std::optional<ActionResult> dispatch_rmm_action(
     }
     if (action == "security.av_status") return handle_security_av_status();
     if (action == "backup.status") return handle_backup_status();
+    if (action == "backup.run") return handle_backup_run(params);
     if (action == "network.discover") return handle_network_discover();
     if (action == "network.snmp_get") return handle_network_snmp_get(params);
     if (action == "compliance.audit") return handle_compliance_audit(params);

@@ -288,6 +288,62 @@ CREATE TABLE IF NOT EXISTS rmm_tickets (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rmm_ticket_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL,
+    author TEXT NOT NULL DEFAULT 'operator',
+    author_role TEXT NOT NULL DEFAULT 'admin',
+    body TEXT NOT NULL,
+    internal_note INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_backup_targets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 's3',
+    endpoint_url TEXT NOT NULL DEFAULT '',
+    bucket TEXT NOT NULL DEFAULT '',
+    prefix TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT 'us-east-1',
+    access_key_enc TEXT NOT NULL DEFAULT '',
+    secret_key_enc TEXT NOT NULL DEFAULT '',
+    retention_days INTEGER NOT NULL DEFAULT 30,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_backup_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id INTEGER NOT NULL DEFAULT 1,
+    node_id TEXT NOT NULL DEFAULT 'master',
+    target_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    source_paths_json TEXT NOT NULL DEFAULT '[]',
+    schedule_expr TEXT NOT NULL DEFAULT 'Daily 02:00',
+    retention_count INTEGER NOT NULL DEFAULT 14,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT NOT NULL DEFAULT '',
+    last_status TEXT NOT NULL DEFAULT 'never',
+    last_size_bytes INTEGER NOT NULL DEFAULT 0,
+    last_snapshot_id TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_backup_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER NOT NULL DEFAULT 0,
+    node_id TEXT NOT NULL DEFAULT '',
+    target_id INTEGER NOT NULL DEFAULT 0,
+    snapshot_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    bytes_backed_up INTEGER NOT NULL DEFAULT 0,
+    files_count INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    ran_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rmm_integrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider TEXT NOT NULL UNIQUE,
@@ -3219,6 +3275,439 @@ nlohmann::json RmmStore::get_storage_stats() const {
         {"db_bytes", db_bytes},
         {"wal_bytes", wal_bytes}
     };
+}
+
+bool RmmStore::delete_ticket(std::int64_t id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "DELETE FROM rmm_tickets WHERE id=? AND client_id=?;"
+        : "DELETE FROM rmm_tickets WHERE id=?;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 2, client_scope_id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE) && (sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    if (ok) {
+        sqlite3_stmt* cst = nullptr;
+        if (sqlite3_prepare_v2(db_.get(), "DELETE FROM rmm_ticket_comments WHERE ticket_id=?;", -1, &cst, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(cst, 1, id);
+            sqlite3_step(cst);
+            sqlite3_finalize(cst);
+        }
+    }
+    return ok;
+}
+
+nlohmann::json RmmStore::list_ticket_comments(std::int64_t ticket_id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_ || ticket_id <= 0) return arr;
+    if (client_scope_id > 0) {
+        sqlite3_stmt* chk = nullptr;
+        bool allowed = false;
+        if (sqlite3_prepare_v2(db_.get(), "SELECT 1 FROM rmm_tickets WHERE id=? AND client_id=?;", -1, &chk, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(chk, 1, ticket_id);
+            sqlite3_bind_int64(chk, 2, client_scope_id);
+            allowed = (sqlite3_step(chk) == SQLITE_ROW);
+            sqlite3_finalize(chk);
+        }
+        if (!allowed) return arr;
+    }
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, ticket_id, author, author_role, body, internal_note, created_at FROM rmm_ticket_comments WHERE ticket_id=? AND internal_note=0 ORDER BY id ASC;"
+        : "SELECT id, ticket_id, author, author_role, body, internal_note, created_at FROM rmm_ticket_comments WHERE ticket_id=? ORDER BY id ASC;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, ticket_id);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            arr.push_back({
+                {"id", sqlite3_column_int64(st, 0)},
+                {"ticket_id", sqlite3_column_int64(st, 1)},
+                {"author", col_text(st, 2)},
+                {"author_role", col_text(st, 3)},
+                {"body", col_text(st, 4)},
+                {"internal_note", sqlite3_column_int(st, 5) != 0},
+                {"created_at", col_text(st, 6)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
+}
+
+std::int64_t RmmStore::add_ticket_comment(
+    std::int64_t ticket_id,
+    const std::string& author,
+    const std::string& author_role,
+    const std::string& body,
+    bool internal_note,
+    std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || ticket_id <= 0 || body.empty()) return 0;
+    {
+        sqlite3_stmt* chk = nullptr;
+        const char* csql = (client_scope_id > 0)
+            ? "SELECT 1 FROM rmm_tickets WHERE id=? AND client_id=?;"
+            : "SELECT 1 FROM rmm_tickets WHERE id=?;";
+        bool exists = false;
+        if (sqlite3_prepare_v2(db_.get(), csql, -1, &chk, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(chk, 1, ticket_id);
+            if (client_scope_id > 0) sqlite3_bind_int64(chk, 2, client_scope_id);
+            exists = (sqlite3_step(chk) == SQLITE_ROW);
+            sqlite3_finalize(chk);
+        }
+        if (!exists) return 0;
+    }
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_ticket_comments(ticket_id, author, author_role, body, internal_note, created_at) VALUES(?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, ticket_id);
+    sqlite3_bind_text(st, 2, author.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, author_role.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, body.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 5, (client_scope_id > 0) ? 0 : (internal_note ? 1 : 0));
+    sqlite3_bind_text(st, 6, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    if (!ok) return 0;
+    const std::int64_t cid = sqlite3_last_insert_rowid(db_.get());
+    sqlite3_stmt* up = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "UPDATE rmm_tickets SET updated_at=? WHERE id=?;", -1, &up, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(up, 1, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(up, 2, ticket_id);
+        sqlite3_step(up);
+        sqlite3_finalize(up);
+    }
+    return cid;
+}
+
+nlohmann::json RmmStore::list_backup_targets(std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, client_id, name, provider, endpoint_url, bucket, prefix, region, access_key_enc, secret_key_enc, retention_days, enabled, created_at, updated_at FROM rmm_backup_targets WHERE client_id=? ORDER BY id DESC;"
+        : "SELECT id, client_id, name, provider, endpoint_url, bucket, prefix, region, access_key_enc, secret_key_enc, retention_days, enabled, created_at, updated_at FROM rmm_backup_targets ORDER BY id DESC;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) == SQLITE_OK) {
+        if (client_scope_id > 0) sqlite3_bind_int64(st, 1, client_scope_id);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const std::string ak_enc = col_text(st, 8);
+            const std::string sk_enc = col_text(st, 9);
+            std::string ak_mask;
+            if (!ak_enc.empty()) {
+                const std::string plain = rmm::unprotect_secret(ak_enc).value_or("");
+                ak_mask = plain.size() > 4 ? (plain.substr(0, 4) + "****") : "****";
+            }
+            arr.push_back({
+                {"id", sqlite3_column_int64(st, 0)},
+                {"client_id", sqlite3_column_int64(st, 1)},
+                {"name", col_text(st, 2)},
+                {"provider", col_text(st, 3)},
+                {"endpoint_url", col_text(st, 4)},
+                {"bucket", col_text(st, 5)},
+                {"prefix", col_text(st, 6)},
+                {"region", col_text(st, 7)},
+                {"access_key_masked", ak_mask},
+                {"has_secret_key", !sk_enc.empty()},
+                {"retention_days", sqlite3_column_int(st, 10)},
+                {"enabled", sqlite3_column_int(st, 11) != 0},
+                {"created_at", col_text(st, 12)},
+                {"updated_at", col_text(st, 13)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
+}
+
+std::optional<nlohmann::json> RmmStore::get_backup_target_for_run(std::int64_t id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return std::nullopt;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT id, client_id, name, provider, endpoint_url, bucket, prefix, region, access_key_enc, secret_key_enc, retention_days, enabled FROM rmm_backup_targets WHERE id=?;",
+        -1, &st, nullptr) != SQLITE_OK) return std::nullopt;
+    sqlite3_bind_int64(st, 1, id);
+    std::optional<nlohmann::json> out;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        const std::string ak_enc = col_text(st, 8);
+        const std::string sk_enc = col_text(st, 9);
+        out = nlohmann::json{
+            {"id", sqlite3_column_int64(st, 0)},
+            {"client_id", sqlite3_column_int64(st, 1)},
+            {"name", col_text(st, 2)},
+            {"provider", col_text(st, 3)},
+            {"endpoint_url", col_text(st, 4)},
+            {"bucket", col_text(st, 5)},
+            {"prefix", col_text(st, 6)},
+            {"region", col_text(st, 7)},
+            {"access_key", ak_enc.empty() ? "" : rmm::unprotect_secret(ak_enc).value_or("")},
+            {"secret_key", sk_enc.empty() ? "" : rmm::unprotect_secret(sk_enc).value_or("")},
+            {"retention_days", sqlite3_column_int(st, 10)},
+            {"enabled", sqlite3_column_int(st, 11) != 0}
+        };
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+std::int64_t RmmStore::upsert_backup_target(
+    std::int64_t id, std::int64_t client_id,
+    const std::string& name, const std::string& provider,
+    const std::string& endpoint_url, const std::string& bucket,
+    const std::string& prefix, const std::string& region,
+    const std::string& access_key, const std::string& secret_key,
+    int retention_days, bool enabled) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || name.empty()) return 0;
+    const std::string now = utc_now_iso();
+    const std::string ak_enc = access_key.empty() ? "" : rmm::protect_secret(access_key);
+    const std::string sk_enc = secret_key.empty() ? "" : rmm::protect_secret(secret_key);
+    const int ret = std::clamp(retention_days, 1, 3650);
+    if (id > 0) {
+        sqlite3_stmt* st = nullptr;
+        const char* sql =
+            "UPDATE rmm_backup_targets SET name=?, provider=?, endpoint_url=?, bucket=?, prefix=?, region=?, "
+            "access_key_enc=CASE WHEN ?!='' THEN ? ELSE access_key_enc END, "
+            "secret_key_enc=CASE WHEN ?!='' THEN ? ELSE secret_key_enc END, "
+            "retention_days=?, enabled=?, updated_at=? WHERE id=?;";
+        if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_text(st, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 2, provider.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, endpoint_url.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, bucket.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, prefix.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 6, region.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 7, ak_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 8, ak_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 9, sk_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 10, sk_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st, 11, ret);
+        sqlite3_bind_int(st, 12, enabled ? 1 : 0);
+        sqlite3_bind_text(st, 13, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 14, id);
+        const bool ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_backup_targets(client_id, name, provider, endpoint_url, bucket, prefix, region, access_key_enc, secret_key_enc, retention_days, enabled, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, client_id > 0 ? client_id : 1);
+    sqlite3_bind_text(st, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, provider.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, endpoint_url.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, bucket.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, prefix.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, region.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, ak_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, sk_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 10, ret);
+    sqlite3_bind_int(st, 11, enabled ? 1 : 0);
+    sqlite3_bind_text(st, 12, now.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 13, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok ? sqlite3_last_insert_rowid(db_.get()) : 0;
+}
+
+bool RmmStore::delete_backup_target(std::int64_t id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "DELETE FROM rmm_backup_targets WHERE id=? AND client_id=?;"
+        : "DELETE FROM rmm_backup_targets WHERE id=?;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 2, client_scope_id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE) && (sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+nlohmann::json RmmStore::list_backup_jobs(std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT j.id, j.client_id, j.node_id, j.target_id, COALESCE(t.name,'Local Staging'), COALESCE(t.provider,'local'), j.name, j.source_paths_json, j.schedule_expr, j.retention_count, j.enabled, j.last_run_at, j.last_status, j.last_size_bytes, j.last_snapshot_id, j.last_error, j.created_at FROM rmm_backup_jobs j LEFT JOIN rmm_backup_targets t ON t.id=j.target_id WHERE j.client_id=? ORDER BY j.id DESC;"
+        : "SELECT j.id, j.client_id, j.node_id, j.target_id, COALESCE(t.name,'Local Staging'), COALESCE(t.provider,'local'), j.name, j.source_paths_json, j.schedule_expr, j.retention_count, j.enabled, j.last_run_at, j.last_status, j.last_size_bytes, j.last_snapshot_id, j.last_error, j.created_at FROM rmm_backup_jobs j LEFT JOIN rmm_backup_targets t ON t.id=j.target_id ORDER BY j.id DESC;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) == SQLITE_OK) {
+        if (client_scope_id > 0) sqlite3_bind_int64(st, 1, client_scope_id);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            auto paths = nlohmann::json::parse(col_text(st, 7), nullptr, false);
+            if (!paths.is_array()) paths = nlohmann::json::array();
+            arr.push_back({
+                {"id", sqlite3_column_int64(st, 0)},
+                {"client_id", sqlite3_column_int64(st, 1)},
+                {"node_id", col_text(st, 2)},
+                {"target_id", sqlite3_column_int64(st, 3)},
+                {"target_name", col_text(st, 4)},
+                {"target_provider", col_text(st, 5)},
+                {"name", col_text(st, 6)},
+                {"source_paths", std::move(paths)},
+                {"schedule_expr", col_text(st, 8)},
+                {"retention_count", sqlite3_column_int(st, 9)},
+                {"enabled", sqlite3_column_int(st, 10) != 0},
+                {"last_run_at", col_text(st, 11)},
+                {"last_status", col_text(st, 12)},
+                {"last_size_bytes", sqlite3_column_int64(st, 13)},
+                {"last_snapshot_id", col_text(st, 14)},
+                {"last_error", col_text(st, 15)},
+                {"created_at", col_text(st, 16)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_backup_job(
+    std::int64_t id, std::int64_t client_id,
+    const std::string& node_id, std::int64_t target_id,
+    const std::string& name, const std::string& source_paths_json,
+    const std::string& schedule_expr, int retention_count, bool enabled) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || name.empty() || node_id.empty()) return 0;
+    const int ret = std::clamp(retention_count, 1, 365);
+    const std::string now = utc_now_iso();
+    if (id > 0) {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_.get(),
+            "UPDATE rmm_backup_jobs SET node_id=?, target_id=?, name=?, source_paths_json=?, schedule_expr=?, retention_count=?, enabled=? WHERE id=?;",
+            -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_text(st, 1, node_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, target_id);
+        sqlite3_bind_text(st, 3, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, source_paths_json.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, schedule_expr.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st, 6, ret);
+        sqlite3_bind_int(st, 7, enabled ? 1 : 0);
+        sqlite3_bind_int64(st, 8, id);
+        const bool ok = sqlite3_step(st) == SQLITE_DONE;
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_backup_jobs(client_id, node_id, target_id, name, source_paths_json, schedule_expr, retention_count, enabled, created_at) VALUES(?,?,?,?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, client_id > 0 ? client_id : 1);
+    sqlite3_bind_text(st, 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 3, target_id);
+    sqlite3_bind_text(st, 4, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, source_paths_json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, schedule_expr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 7, ret);
+    sqlite3_bind_int(st, 8, enabled ? 1 : 0);
+    sqlite3_bind_text(st, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    return ok ? sqlite3_last_insert_rowid(db_.get()) : 0;
+}
+
+bool RmmStore::delete_backup_job(std::int64_t id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "DELETE FROM rmm_backup_jobs WHERE id=? AND client_id=?;"
+        : "DELETE FROM rmm_backup_jobs WHERE id=?;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 2, client_scope_id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE) && (sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+std::int64_t RmmStore::record_backup_run(
+    std::int64_t job_id, const std::string& node_id, std::int64_t target_id,
+    const std::string& snapshot_id, const std::string& status,
+    std::uint64_t bytes_backed_up, int files_count, const std::string& sha256,
+    const std::string& summary, const std::string& error) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_) return 0;
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_backup_runs(job_id, node_id, target_id, snapshot_id, status, bytes_backed_up, files_count, sha256, summary, error, ran_at) VALUES(?,?,?,?,?,?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, job_id);
+    sqlite3_bind_text(st, 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 3, target_id);
+    sqlite3_bind_text(st, 4, snapshot_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 6, static_cast<sqlite3_int64>(bytes_backed_up));
+    sqlite3_bind_int(st, 7, files_count);
+    sqlite3_bind_text(st, 8, sha256.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, summary.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, error.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 11, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    if (!ok) return 0;
+    const std::int64_t rid = sqlite3_last_insert_rowid(db_.get());
+    if (job_id > 0) {
+        sqlite3_stmt* up = nullptr;
+        if (sqlite3_prepare_v2(db_.get(),
+            "UPDATE rmm_backup_jobs SET last_run_at=?, last_status=?, last_size_bytes=?, last_snapshot_id=?, last_error=? WHERE id=?;",
+            -1, &up, nullptr) == SQLITE_OK) {
+            sqlite3_bind_text(up, 1, now.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(up, 2, status.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(up, 3, static_cast<sqlite3_int64>(bytes_backed_up));
+            sqlite3_bind_text(up, 4, snapshot_id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(up, 5, error.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(up, 6, job_id);
+            sqlite3_step(up);
+            sqlite3_finalize(up);
+        }
+    }
+    return rid;
+}
+
+nlohmann::json RmmStore::list_backup_runs(std::int64_t client_scope_id, int limit) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const int lim = std::clamp(limit, 1, 500);
+    sqlite3_stmt* st = nullptr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT r.id, r.job_id, COALESCE(j.name,'Ad-hoc Backup'), r.node_id, r.target_id, COALESCE(t.name,'Local Staging'), r.snapshot_id, r.status, r.bytes_backed_up, r.files_count, r.sha256, r.summary, r.error, r.ran_at FROM rmm_backup_runs r LEFT JOIN rmm_backup_jobs j ON j.id=r.job_id LEFT JOIN rmm_backup_targets t ON t.id=r.target_id WHERE COALESCE(j.client_id,1)=? ORDER BY r.id DESC LIMIT ?;"
+        : "SELECT r.id, r.job_id, COALESCE(j.name,'Ad-hoc Backup'), r.node_id, r.target_id, COALESCE(t.name,'Local Staging'), r.snapshot_id, r.status, r.bytes_backed_up, r.files_count, r.sha256, r.summary, r.error, r.ran_at FROM rmm_backup_runs r LEFT JOIN rmm_backup_jobs j ON j.id=r.job_id LEFT JOIN rmm_backup_targets t ON t.id=r.target_id ORDER BY r.id DESC LIMIT ?;";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) == SQLITE_OK) {
+        int idx = 1;
+        if (client_scope_id > 0) sqlite3_bind_int64(st, idx++, client_scope_id);
+        sqlite3_bind_int(st, idx, lim);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            arr.push_back({
+                {"id", sqlite3_column_int64(st, 0)},
+                {"job_id", sqlite3_column_int64(st, 1)},
+                {"job_name", col_text(st, 2)},
+                {"node_id", col_text(st, 3)},
+                {"target_id", sqlite3_column_int64(st, 4)},
+                {"target_name", col_text(st, 5)},
+                {"snapshot_id", col_text(st, 6)},
+                {"status", col_text(st, 7)},
+                {"bytes_backed_up", sqlite3_column_int64(st, 8)},
+                {"files_count", sqlite3_column_int(st, 9)},
+                {"sha256", col_text(st, 10)},
+                {"summary", col_text(st, 11)},
+                {"error", col_text(st, 12)},
+                {"ran_at", col_text(st, 13)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
 }
 
 } // namespace mass::storage

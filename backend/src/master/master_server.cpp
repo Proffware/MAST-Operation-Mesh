@@ -6363,6 +6363,225 @@ int MasterServer::run() {
                 audit("ticket.create", t_nid.empty() ? "master" : t_nid, id > 0 ? "ok" : "error", t_title);
                 return {id > 0 ? 200 : 400, {{"ok", id > 0}, {"id", id}}};
             }
+            if (method == "GET" && subpath == "tickets/comments") {
+                const auto tid = static_cast<std::int64_t>(std::strtoll(qval("ticket_id", "0").c_str(), nullptr, 10));
+                if (tid <= 0) return {400, {{"ok", false}, {"error", "ticket_id required"}}};
+                return {200, {{"ok", true}, {"comments", rmm_store_.list_ticket_comments(tid, scope)}}};
+            }
+            if (method == "POST" && subpath == "tickets/comment") {
+                if (!require_cap("create_ticket")) return {403, {{"ok", false}, {"error", "Insufficient role"}}};
+                const auto tid = body.value("ticket_id", static_cast<std::int64_t>(0));
+                const std::string cbody = body.value("body", "");
+                const bool internal_note = body.value("internal_note", false);
+                if (tid <= 0 || cbody.empty()) return {400, {{"ok", false}, {"error", "ticket_id and body required"}}};
+                const auto cid = rmm_store_.add_ticket_comment(tid, ident.username, ident.role, cbody, internal_note, scope);
+                audit("ticket.comment", std::to_string(tid), cid > 0 ? "ok" : "denied", "");
+                return {cid > 0 ? 200 : 404, {{"ok", cid > 0}, {"id", cid}}};
+            }
+            if (method == "POST" && subpath == "tickets/delete") {
+                if (!require_cap("manage_tickets")) return {403, {{"ok", false}, {"error", "Technician or Admin role required"}}};
+                const auto tid = body.value("id", static_cast<std::int64_t>(0));
+                if (tid <= 0) return {400, {{"ok", false}, {"error", "id required"}}};
+                const bool ok = rmm_store_.delete_ticket(tid, scope);
+                audit("ticket.delete", std::to_string(tid), ok ? "ok" : "not_found", "");
+                return {ok ? 200 : 404, {{"ok", ok}}};
+            }
+
+            // First-class Patch Management Fleet Compliance Matrix
+            if (method == "GET" && subpath == "patches/summary") {
+                const auto rows = db_.list_nodes();
+                nlohmann::json nodes_arr = nlohmann::json::array();
+                int total_crit = 0, total_pending = 0, compliant_cnt = 0, scanned_cnt = 0;
+                for (const auto& r : rows) {
+                    if (!node_in_tenant_scope(r.node_id, ident)) continue;
+                    const auto snap = rmm_store_.get_node_snapshot(r.node_id, "patch.scan");
+                    bool online = false;
+                    {
+                        std::lock_guard<std::mutex> lk(telemetry_mutex_);
+                        online = is_node_online_locked(r.node_id);
+                    }
+                    int pending = 0, critical = 0;
+                    std::string last_scan;
+                    nlohmann::json updates = nlohmann::json::array();
+                    std::string compliance = "unscanned";
+                    if (snap.is_object() && !snap.empty()) {
+                        ++scanned_cnt;
+                        last_scan = snap.value("updated_at", snap.value("scanned_at", ""));
+                        if (snap.contains("updates") && snap["updates"].is_array()) {
+                            updates = snap["updates"];
+                            pending = static_cast<int>(updates.size());
+                            for (const auto& u : updates) {
+                                const std::string sev = u.value("severity", "");
+                                if (u.value("critical", false) || sev == "Critical" || sev == "critical" || sev == "Important") {
+                                    ++critical;
+                                }
+                            }
+                        } else {
+                            pending = snap.value("pending_count", snap.value("count", 0));
+                            critical = snap.value("critical_count", 0);
+                        }
+                        if (critical > 0) compliance = "critical";
+                        else if (pending > 0) compliance = "pending";
+                        else { compliance = "compliant"; ++compliant_cnt; }
+                    }
+                    total_crit += critical;
+                    total_pending += pending;
+                    nodes_arr.push_back({
+                        {"node_id", r.node_id},
+                        {"hostname", r.hostname},
+                        {"role", r.role},
+                        {"online", online},
+                        {"pending_count", pending},
+                        {"critical_count", critical},
+                        {"compliance", compliance},
+                        {"last_scan", last_scan},
+                        {"updates", std::move(updates)}
+                    });
+                }
+                return {200, {
+                    {"ok", true},
+                    {"nodes", std::move(nodes_arr)},
+                    {"totals", {
+                        {"total_nodes", static_cast<int>(rows.size())},
+                        {"scanned_nodes", scanned_cnt},
+                        {"compliant_nodes", compliant_cnt},
+                        {"pending_updates", total_pending},
+                        {"critical_updates", total_crit}
+                    }}
+                }};
+            }
+
+            // First-class Cloud Backup Targets, Jobs & Snapshot Runs
+            if (method == "GET" && subpath == "backups/targets") {
+                return {200, {{"ok", true}, {"targets", rmm_store_.list_backup_targets(scope)}}};
+            }
+            if (method == "POST" && subpath == "backups/targets/save") {
+                if (!require_cap("manage_integrations")) return {403, {{"ok", false}, {"error", "Admin role required"}}};
+                const std::string ep = body.value("endpoint_url", "");
+                const std::string prov = body.value("provider", "s3");
+                if (!ep.empty() && prov != "local_nas") {
+                    const auto ssrf = rmm::validate_outbound_url(ep, false);
+                    if (!ssrf.allowed) {
+                        audit("backup.target.ssrf_blocked", ep, "denied", ssrf.error);
+                        return {400, {{"ok", false}, {"error", "Invalid backup endpoint URL: " + ssrf.error}}};
+                    }
+                }
+                const auto cid = (scope > 0) ? scope : body.value("client_id", static_cast<std::int64_t>(1));
+                const auto tid = rmm_store_.upsert_backup_target(
+                    body.value("id", static_cast<std::int64_t>(0)),
+                    cid,
+                    body.value("name", ""),
+                    prov,
+                    ep,
+                    body.value("bucket", ""),
+                    body.value("prefix", ""),
+                    body.value("region", "us-east-1"),
+                    body.value("access_key", ""),
+                    body.value("secret_key", ""),
+                    body.value("retention_days", 30),
+                    body.value("enabled", true));
+                audit("backup.target.save", body.value("name", ""), tid > 0 ? "ok" : "error", prov);
+                return {tid > 0 ? 200 : 400, {{"ok", tid > 0}, {"id", tid}}};
+            }
+            if (method == "POST" && subpath == "backups/targets/delete") {
+                if (!require_cap("manage_integrations")) return {403, {{"ok", false}, {"error", "Admin role required"}}};
+                const auto tid = body.value("id", static_cast<std::int64_t>(0));
+                const bool ok = rmm_store_.delete_backup_target(tid, scope);
+                audit("backup.target.delete", std::to_string(tid), ok ? "ok" : "not_found", "");
+                return {ok ? 200 : 404, {{"ok", ok}}};
+            }
+            if (method == "GET" && subpath == "backups/jobs") {
+                return {200, {
+                    {"ok", true},
+                    {"jobs", rmm_store_.list_backup_jobs(scope)},
+                    {"targets", rmm_store_.list_backup_targets(scope)},
+                    {"runs", rmm_store_.list_backup_runs(scope, 100)}
+                }};
+            }
+            if (method == "POST" && subpath == "backups/jobs/save") {
+                if (!require_cap("manage_scripts")) return {403, {{"ok", false}, {"error", "Technician or Admin role required"}}};
+                const std::string j_nid = body.value("node_id", "master");
+                if (j_nid != "master" && !node_in_tenant_scope(j_nid, ident)) {
+                    return {403, {{"ok", false}, {"error", "Target node is outside your tenant scope"}}};
+                }
+                const auto cid = (scope > 0) ? scope : body.value("client_id", static_cast<std::int64_t>(1));
+                const std::string sp_json = (body.contains("source_paths") && body["source_paths"].is_array())
+                    ? body["source_paths"].dump() : "[]";
+                const auto jid = rmm_store_.upsert_backup_job(
+                    body.value("id", static_cast<std::int64_t>(0)),
+                    cid,
+                    j_nid,
+                    body.value("target_id", static_cast<std::int64_t>(0)),
+                    body.value("name", ""),
+                    sp_json,
+                    body.value("schedule_expr", "Daily 02:00"),
+                    body.value("retention_count", 14),
+                    body.value("enabled", true));
+                audit("backup.job.save", j_nid, jid > 0 ? "ok" : "error", body.value("name", ""));
+                return {jid > 0 ? 200 : 400, {{"ok", jid > 0}, {"id", jid}}};
+            }
+            if (method == "POST" && subpath == "backups/jobs/delete") {
+                if (!require_cap("manage_scripts")) return {403, {{"ok", false}, {"error", "Technician or Admin role required"}}};
+                const auto jid = body.value("id", static_cast<std::int64_t>(0));
+                const bool ok = rmm_store_.delete_backup_job(jid, scope);
+                audit("backup.job.delete", std::to_string(jid), ok ? "ok" : "not_found", "");
+                return {ok ? 200 : 404, {{"ok", ok}}};
+            }
+            if (method == "GET" && subpath == "backups/runs") {
+                return {200, {{"ok", true}, {"runs", rmm_store_.list_backup_runs(scope, 150)}}};
+            }
+            if (method == "POST" && subpath == "backups/run") {
+                if (!require_cap("run_actions")) return {403, {{"ok", false}, {"error", "Technician or Admin role required"}}};
+                const auto jid = body.value("job_id", static_cast<std::int64_t>(0));
+                const std::string b_nid = body.value("node_id", "master");
+                const auto tid = body.value("target_id", static_cast<std::int64_t>(0));
+                if (b_nid == "master") {
+                    if (role != rmm::RbacRole::Admin) return {403, {{"ok", false}, {"error", "Admin role required for Master DB backup"}}};
+                    const auto snap = rmm_store_.create_backup_snapshot(std::filesystem::path(".eus_backups"));
+                    const bool ok = snap.value("ok", false);
+                    const std::string snap_path = snap.value("path", "");
+                    std::string sha;
+                    if (ok && !snap_path.empty()) {
+                        std::ifstream ifs(snap_path, std::ios::binary);
+                        if (ifs) {
+                            std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                            sha = crypto::sha256_hex(raw);
+                        }
+                    }
+                    const std::string snap_id = snap.value("filename", "master_snap");
+                    rmm_store_.record_backup_run(
+                        jid, "master", tid, snap_id, ok ? "ok" : "failed",
+                        snap.value("bytes", static_cast<std::uint64_t>(0)), 1, sha,
+                        ok ? ("Master SQLite online snapshot: " + snap_id) : "Master backup failed",
+                        snap.value("error", ""));
+                    audit("backup.run", "master", ok ? "ok" : "error", snap_id);
+                    return {ok ? 200 : 500, {{"ok", ok}, {"snapshot_id", snap_id}, {"sha256", sha}, {"bytes", snap.value("bytes", 0)}, {"summary", ok ? ("Master snapshot created: " + snap_id) : snap.value("error", "Backup failed")}}};
+                }
+                if (!node_in_tenant_scope(b_nid, ident)) {
+                    return {403, {{"ok", false}, {"error", "Target node is outside your tenant scope"}}};
+                }
+                nlohmann::json b_params = {
+                    {"source_paths", body.contains("source_paths") && body["source_paths"].is_array() ? body["source_paths"] : nlohmann::json::array()}
+                };
+                if (body.contains("dest_dir") && body["dest_dir"].is_string()) b_params["dest_dir"] = body["dest_dir"];
+                const auto [sc, res_j] = direct_node_action_fn(b_nid, "backup.run", b_params, ident, "cloud_backup", body.value("policy_mode", ""));
+                if (sc == 202) {
+                    rmm_store_.record_backup_run(jid, b_nid, tid, "", "awaiting_approval", 0, 0, "", "Queued for operator approval", "");
+                    return {sc, res_j};
+                }
+                const bool act_ok = (sc == 200) && res_j.value("ok", false);
+                const auto d = res_j.contains("data") && res_j["data"].is_object() ? res_j["data"] : nlohmann::json::object();
+                rmm_store_.record_backup_run(
+                    jid, b_nid, tid,
+                    d.value("snapshot_id", ""),
+                    act_ok ? "ok" : "failed",
+                    d.value("bytes_backed_up", static_cast<std::uint64_t>(0)),
+                    d.value("files_count", 0),
+                    d.value("sha256", ""),
+                    res_j.value("summary", ""),
+                    res_j.value("error", ""));
+                return {sc, res_j};
+            }
             if (method == "POST" && subpath == "tickets/status") {
                 if (!require_cap("manage_tickets")) return {403, {{"ok", false}, {"error", "Technician role required"}}};
                 const auto tid = body.value("id", static_cast<std::int64_t>(0));
