@@ -1136,7 +1136,7 @@ ActionResult handle_backup_run(const nlohmann::json& params) {
         if (ep.find('\'') != std::string::npos) continue;
         cmd << " '" << ep << "'";
     }
-    const auto sh = run_timed_shell(cmd.str(), 240);
+    const auto sh = execute_timed_shell(cmd.str(), "", 240);
     if (!sh.ok || !fs::is_regular_file(archive_path, ec)) {
         return make_rmm_res("backup.run", false, sh.exit_code != 0 ? sh.exit_code : 1,
                             "Backup archive creation failed", sh.stdout_text,
