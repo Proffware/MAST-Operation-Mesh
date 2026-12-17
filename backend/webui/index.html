@@ -56,11 +56,18 @@
   --warn-text: var(--warn);
   --danger-text: var(--danger);
 
-  /* Smooth Apple Concentric Squircle Geometry (R_outer = 20px, pad = 20px, R_inner = 10px) */
+  /* Smooth Apple Concentric Geometry + Uniform 1.33px Inset Gap + Liquid Spring Physics */
+  --corner-gap: 1.33px;
+  --card-radius: 22px;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --spring-soft: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --glass-surface: rgba(24, 24, 28, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --badge-h: 24px;
   --chip-h: 34px;
-  --r-xl: 22px;
-  --r-lg: 20px;
+  --r-xl: 24px;
+  --r-lg: var(--card-radius);
   --r-md: 12px;
   --r-sm: 10px;
   --r-pill: 999px;
@@ -71,9 +78,12 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg:        #F5F5F7;
+  --bg:        #F2F2F7;
   --surface:   #FFFFFF;
-  --surface-2: #F2F2F7;
+  --surface-2: #E8E8ED;
+  --glass-surface: rgba(255, 255, 255, 0.76);
+  --glass-border: rgba(0, 0, 0, 0.09);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --border:    rgba(0, 0, 0, 0.08);
   --border-hi: rgba(0, 0, 0, 0.16);
   --divider:   rgba(0, 0, 0, 0.06);
@@ -1287,6 +1297,176 @@ table.data-table tr:hover td { background: var(--surface-2); }
 .ticket-comment { padding: 10px 0; border-bottom: 1px solid var(--divider); }
 .ticket-comment:last-child { border-bottom: none; }
 .ticket-comment.internal { padding: 10px 12px; border-radius: var(--r-sm); background: var(--warn-soft); border-bottom: none; margin: 6px 0; }
+/* ==================== APPLE VISIONOS LIQUID GLASS + 1.33px CONCENTRIC PHYSICS ==================== */
+html, body {
+  background: radial-gradient(1200px 700px at 15% -10%, rgba(10, 132, 255, 0.11), transparent 60%),
+              radial-gradient(900px 600px at 90% 110%, rgba(48, 209, 88, 0.07), transparent 55%),
+              var(--bg) !important;
+}
+:root[data-glass="off"] body { background: var(--bg) !important; }
+:root[data-glass="off"] .kpi-grid,
+:root[data-glass="off"] .node-card,
+:root[data-glass="off"] .card,
+:root[data-glass="off"] .activity-panel {
+  background: var(--surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+/* Uniform 1.33px concentric gap on segmented tracks, pills & switches (matches reference) */
+.segmented {
+  padding: var(--corner-gap) !important;
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid var(--glass-border) !important;
+  gap: 0 !important;
+}
+:root[data-theme="light"] .segmented { background: rgba(0, 0, 0, 0.06) !important; }
+.segmented .seg-thumb {
+  top: var(--corner-gap) !important;
+  bottom: var(--corner-gap) !important;
+  border-radius: 999px !important;
+  transition: transform 0.34s var(--spring), width 0.34s var(--spring) !important;
+}
+.segmented .seg-btn {
+  border-radius: 999px !important;
+  transition: color 0.2s ease, transform 0.28s var(--spring) !important;
+}
+.segmented .seg-btn:active { transform: scale(0.95); }
+
+/* Liquid Spring Physics on EVERY button, nav item & interactive card */
+.btn, .nav-item, .seg-btn, .apple-switch, .hw-branch-head {
+  transition: transform 0.32s var(--spring), background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.22s ease !important;
+  will-change: transform;
+}
+.btn:hover:not(:disabled) { transform: translateY(-0.5px) scale(1.018); }
+.btn:active:not(:disabled) { transform: scale(0.955) !important; }
+.nav-item:hover { transform: translateX(2px); }
+.nav-item:active { transform: scale(0.97); }
+:root[data-physics="off"] .btn,
+:root[data-physics="off"] .nav-item,
+:root[data-physics="off"] .seg-btn,
+:root[data-physics="off"] .apple-switch,
+:root[data-physics="off"] .segmented .seg-thumb {
+  transition: none !important;
+  transform: none !important;
+}
+
+/* Liquid Glass Elevated Surfaces (zero nested cards) */
+.kpi-grid, .node-card, .card, .activity-panel {
+  background: var(--glass-surface) !important;
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid var(--glass-border) !important;
+  box-shadow: var(--glass-specular) !important;
+  border-radius: var(--card-radius) !important;
+}
+
+/* Apple iOS / visionOS Liquid Slide Toggle Switch (with exact 1.33px uniform inset gap) */
+.apple-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 46px;
+  height: 26px;
+  padding: var(--corner-gap);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+:root[data-theme="light"] .apple-switch { background: rgba(0, 0, 0, 0.14); }
+.apple-switch::after {
+  content: "";
+  width: calc(26px - (var(--corner-gap) * 2) - 2px);
+  height: calc(26px - (var(--corner-gap) * 2) - 2px);
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  transform: translateX(0);
+  transition: transform 0.36s var(--spring), width 0.22s var(--spring);
+}
+.apple-switch[aria-checked="true"] {
+  background: var(--accent);
+  border-color: transparent;
+}
+.apple-switch[aria-checked="true"]::after {
+  transform: translateX(20px);
+}
+.apple-switch:active::after { width: 25px; }
+
+/* Main Settings Hub rows (flat hairline rows, ZERO nested cards) */
+.mset-section-title { font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-3); margin-bottom: 8px; }
+.mset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--divider);
+}
+.mset-row:last-child { border-bottom: none; padding-bottom: 2px; }
+.mset-row-title { font-size: 13.5px; font-weight: 500; color: var(--text); }
+.mset-row-sub { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.mset-var-input { width: 112px; text-align: right; padding: 6px 10px !important; height: 32px !important; }
+.mset-var-pair { display: flex; align-items: center; gap: 6px; }
+.mset-var-pair .mset-var-input { width: 74px; }
+
+/* iOS "slide to power off" Liquid Slider */
+.slide-power-wrap { margin-top: 10px; user-select: none; -webkit-user-select: none; }
+.slide-power-track {
+  position: relative;
+  height: 54px;
+  border-radius: 999px;
+  padding: var(--corner-gap);
+  background: linear-gradient(90deg, rgba(255, 69, 58, 0.22), rgba(48, 120, 118, 0.34));
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(20px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  touch-action: none;
+}
+.slide-power-label {
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  padding-left: 36px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.45) 0%, #FFFFFF 50%, rgba(255,255,255,0.45) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: slideShimmer 2.4s linear infinite;
+}
+@keyframes slideShimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+.slide-power-knob {
+  position: absolute;
+  left: var(--corner-gap);
+  top: var(--corner-gap);
+  width: calc(54px - (var(--corner-gap) * 2) - 2px);
+  height: calc(54px - (var(--corner-gap) * 2) - 2px);
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #FF3B30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.34s var(--spring);
+}
+.slide-power-knob.dragging { cursor: grabbing; transition: none; }
+
+/* Compact mode toggle */
+:root[data-compact="on"] .node-card { padding: 14px 16px !important; }
+:root[data-compact="on"] .node-metrics-3 { padding: 10px 0 8px; margin-top: 8px; }
+:root[data-compact="on"] .node-metric-val { font-size: 17px; }
 </style>
 </head>
 <body>
@@ -1985,6 +2165,109 @@ table.data-table tr:hover td { background: var(--surface-2); }
 
       <!-- 8. SETTINGS & AUDIT -->
       <section id="view-settings" class="view">
+        <!-- MAIN SETTINGS HUB (Apple Slide Toggles for Booleans + Editable Vars for Everything) -->
+        <div class="card" id="main-settings-hub" style="margin-bottom:16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--divider);margin-bottom:16px;">
+            <div>
+              <div class="overline" style="margin-bottom:2px;">Main Settings</div>
+              <div style="font-size:13px;color:var(--text-3);">Control every UI physics, theme, threshold, remote access, and safety variable in one place.</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button id="mset-reset-btn" class="btn btn-sm">Reset Defaults</button>
+              <button id="mset-save-btn" class="btn btn-primary btn-sm">Save All Settings</button>
+            </div>
+          </div>
+
+          <div class="rmm-grid-2" style="gap:28px;">
+            <div>
+              <div class="mset-section-title">Interface &amp; Liquid Physics</div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Liquid Spring Physics</div><div class="mset-row-sub">Elastic spring motion on buttons, pills, and switches</div></div>
+                <button id="mset-bool-physics" class="apple-switch" role="switch" aria-checked="true"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Frosted Liquid Glass</div><div class="mset-row-sub">visionOS translucent blur surfaces and specular rim</div></div>
+                <button id="mset-bool-glass" class="apple-switch" role="switch" aria-checked="true"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Light Appearance</div><div class="mset-row-sub">Switch between OLED Dark and Light mode</div></div>
+                <button id="mset-bool-light" class="apple-switch" role="switch" aria-checked="false"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Show Recent Activity Panel</div><div class="mset-row-sub">Display live audit feed beside the node grid</div></div>
+                <button id="mset-bool-activity" class="apple-switch" role="switch" aria-checked="true"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Compact Node Cards</div><div class="mset-row-sub">Tighter density for large homelab &amp; rack fleets</div></div>
+                <button id="mset-bool-compact" class="apple-switch" role="switch" aria-checked="false"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Slide-to-Power Safety Confirmation</div><div class="mset-row-sub">Require dragging the iOS power slider before shutdown/restart</div></div>
+                <button id="mset-bool-slidepower" class="apple-switch" role="switch" aria-checked="true"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Concentric Corner Gap (px)</div><div class="mset-row-sub">Uniform inset gap around pills, thumbs, and switches</div></div>
+                <input id="mset-var-gap" type="number" step="0.01" min="0" max="8" class="input mono mset-var-input" value="1.33">
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Card Corner Radius (px)</div><div class="mset-row-sub">Outer curve radius for top-level panels</div></div>
+                <input id="mset-var-radius" type="number" step="1" min="8" max="32" class="input mono mset-var-input" value="22">
+              </div>
+            </div>
+
+            <div>
+              <div class="mset-section-title">Telemetry, Thresholds &amp; Operations</div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Auto-Sync Telemetry</div><div class="mset-row-sub">Continuously refresh fleet metrics and approvals</div></div>
+                <button id="mset-bool-autosync" class="apple-switch" role="switch" aria-checked="true"></button>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Auto-Sync Interval (sec)</div><div class="mset-row-sub">Polling cadence for live dashboard telemetry</div></div>
+                <input id="mset-var-syncsec" type="number" step="1" min="2" max="120" class="input mono mset-var-input" value="5">
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">CPU Warn / Critical (%)</div><div class="mset-row-sub">Amber and red bar thresholds for CPU load</div></div>
+                <div class="mset-var-pair">
+                  <input id="mset-var-cpu-warn" type="number" min="40" max="99" class="input mono mset-var-input" value="80">
+                  <input id="mset-var-cpu-crit" type="number" min="50" max="100" class="input mono mset-var-input" value="92">
+                </div>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">RAM Warn / Critical (%)</div><div class="mset-row-sub">Amber and red bar thresholds for memory usage</div></div>
+                <div class="mset-var-pair">
+                  <input id="mset-var-ram-warn" type="number" min="40" max="99" class="input mono mset-var-input" value="80">
+                  <input id="mset-var-ram-crit" type="number" min="50" max="100" class="input mono mset-var-input" value="92">
+                </div>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Disk Warn / Critical (%)</div><div class="mset-row-sub">Amber and red thresholds for storage utilization</div></div>
+                <div class="mset-var-pair">
+                  <input id="mset-var-disk-warn" type="number" min="40" max="99" class="input mono mset-var-input" value="80">
+                  <input id="mset-var-disk-crit" type="number" min="50" max="100" class="input mono mset-var-input" value="92">
+                </div>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Temp Warn / Critical (&deg;C)</div><div class="mset-row-sub">Thermal warning thresholds for CPU &amp; GPU</div></div>
+                <div class="mset-var-pair">
+                  <input id="mset-var-temp-warn" type="number" min="50" max="100" class="input mono mset-var-input" value="75">
+                  <input id="mset-var-temp-crit" type="number" min="60" max="110" class="input mono mset-var-input" value="88">
+                </div>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Remote Desktop FPS / Quality</div><div class="mset-row-sub">Default MJPEG frame rate and JPEG compression</div></div>
+                <div class="mset-var-pair">
+                  <input id="mset-var-fps" type="number" min="1" max="30" class="input mono mset-var-input" value="12">
+                  <input id="mset-var-qual" type="number" min="10" max="100" class="input mono mset-var-input" value="70">
+                </div>
+              </div>
+              <div class="mset-row">
+                <div><div class="mset-row-title">Power Countdown Grace (sec)</div><div class="mset-row-sub">Default countdown window before shutdown/restart</div></div>
+                <input id="mset-var-powersec" type="number" min="0" max="600" class="input mono mset-var-input" value="15">
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="settings-grid">
           <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">

@@ -1550,18 +1550,59 @@
       document.querySelectorAll('.dropdown.open').forEach(d => d.classList.remove('open'));
       const [nodeId, mode] = pAct.dataset.powerAct.split(':');
       const isDelayed = (mode === 'shutdown' || mode === 'restart');
+      const useSlide = (typeof getMainSettings === 'function') ? getMainSettings().slidePower : true;
+      const defaultGrace = (typeof getMainSettings === 'function') ? (Number(getMainSettings().powerGraceSec) || 15) : 30;
+      const slideLabel = mode === 'restart' ? 'slide to restart' : mode === 'sleep' ? 'slide to sleep' : 'slide to power off';
       openDialog({
-        title: `Confirm Power Action — ${mode.toUpperCase()}`,
-        bodyHtml: `<p style="color:var(--muted);">Send <strong style="color:var(--danger)">${esc(mode.toUpperCase())}</strong> to <span class="mono" style="color:var(--text)">${esc(nodeId)}</span>?${isDelayed ? ' A cancel countdown banner will remain active until execution.' : ' This immediately affects the remote host.'}</p>${isDelayed ? `<div style="margin-top:12px;"><label class="field-label" for="dlg-power-delay">Countdown Delay (seconds, cancellable)</label><input id="dlg-power-delay" type="number" class="input mono" min="5" max="3600" value="30"></div>` : ''}`,
-        buttons: [
-          { label: 'Cancel' },
-          { label: `Confirm ${titleCase(mode)}`, cls: 'btn-danger-solid', onClick: async (close) => {
-            const dsec = isDelayed ? Math.max(5, Math.min(3600, Number($('dlg-power-delay')?.value) || 30)) : 0;
-            close();
-            await sendPowerCommand(nodeId, mode, dsec);
-          }}
-        ]
+        title: `Confirm ${titleCase(mode)} — ${nodeId}`,
+        bodyHtml: `<p style="color:var(--muted);">Send <strong style="color:var(--danger)">${esc(mode.toUpperCase())}</strong> to <span class="mono" style="color:var(--text)">${esc(nodeId)}</span>?${isDelayed ? ' A cancel countdown banner will remain active until execution.' : ' This immediately affects the remote host.'}</p>${isDelayed ? `<div style="margin-top:12px;"><label class="field-label" for="dlg-power-delay">Countdown Delay (seconds, cancellable)</label><input id="dlg-power-delay" type="number" class="input mono" min="5" max="3600" value="${defaultGrace}"></div>` : ''}${useSlide ? `<div class="slide-power-wrap" style="margin-top:16px;"><div class="slide-power-track" id="dlg-slide-track"><div class="slide-power-knob" id="dlg-slide-knob" title="Drag right to confirm"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg></div><span class="slide-power-label">${slideLabel}</span></div></div>` : ''}`,
+        buttons: useSlide
+          ? [{ label: 'Cancel' }]
+          : [
+              { label: 'Cancel' },
+              { label: `Confirm ${titleCase(mode)}`, cls: 'btn-danger-solid', onClick: async (close) => {
+                const dsec = isDelayed ? Math.max(5, Math.min(3600, Number($('dlg-power-delay')?.value) || defaultGrace)) : 0;
+                close();
+                await sendPowerCommand(nodeId, mode, dsec);
+              }}
+            ]
       });
+      if (useSlide) {
+        const track = $('dlg-slide-track');
+        const knob = $('dlg-slide-knob');
+        if (track && knob) {
+          let dragging = false, startX = 0, curX = 0, maxX = 0;
+          const onMove = (ev) => {
+            if (!dragging) return;
+            const clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+            curX = Math.max(0, Math.min(maxX, clientX - startX));
+            knob.style.transform = `translateX(${curX}px)`;
+          };
+          const onUp = async () => {
+            if (!dragging) return;
+            dragging = false;
+            knob.classList.remove('dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            if (maxX > 0 && curX >= maxX * 0.82) {
+              knob.style.transform = `translateX(${maxX}px)`;
+              const dsec = isDelayed ? Math.max(5, Math.min(3600, Number($('dlg-power-delay')?.value) || defaultGrace)) : 0;
+              $('dialog-backdrop')?.classList.remove('open');
+              await sendPowerCommand(nodeId, mode, dsec);
+            } else {
+              knob.style.transform = 'translateX(0px)';
+            }
+          };
+          knob.onpointerdown = (ev) => {
+            dragging = true;
+            maxX = Math.max(1, track.clientWidth - knob.clientWidth - 4);
+            startX = ev.clientX - curX;
+            knob.classList.add('dragging');
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          };
+        }
+      }
       return;
     }
     const wolBtn = e.target.closest('[data-wol-node]');
@@ -5026,6 +5067,148 @@
       await loadTicketComments(selectedTicketId);
     } else toast(res.data?.error || 'Failed to post comment', 'danger');
   };
+
+  /* ==================== MAIN SETTINGS ENGINE (SLIDE TOGGLES + LIVE VARS) ==================== */
+  const MAIN_SETTINGS_KEY = 'mast_main_settings_v7';
+  const DEFAULT_MAIN_SETTINGS = {
+    physics: true,
+    glass: true,
+    light: false,
+    showActivity: true,
+    compact: false,
+    slidePower: true,
+    cornerGap: 1.33,
+    cardRadius: 22,
+    autoSync: true,
+    syncIntervalSec: 5,
+    cpuWarn: 80, cpuCrit: 92,
+    ramWarn: 80, ramCrit: 92,
+    diskWarn: 80, diskCrit: 92,
+    tempWarn: 75, tempCrit: 88,
+    desktopFps: 12,
+    desktopQuality: 70,
+    powerGraceSec: 15
+  };
+  let mainSettings = Object.assign({}, DEFAULT_MAIN_SETTINGS);
+  try {
+    const raw = localStorage.getItem(MAIN_SETTINGS_KEY);
+    if (raw) mainSettings = Object.assign({}, DEFAULT_MAIN_SETTINGS, JSON.parse(raw));
+  } catch (_) {}
+  function getMainSettings() { return mainSettings; }
+
+  let liveSyncTimer = null;
+  function restartAutoSyncTimer() {
+    if (liveSyncTimer) { clearInterval(liveSyncTimer); liveSyncTimer = null; }
+    const ms = Math.max(2000, (Number(mainSettings.syncIntervalSec) || 5) * 1000);
+    liveSyncTimer = setInterval(() => {
+      if (!$('app-shell').classList.contains('hidden') && $('auto-sync-toggle')?.checked) {
+        fetchNodes().catch(() => {});
+        fetchApprovals().catch(() => {});
+        fetchAudit().catch(() => {});
+        fetchRmmAlertBadge().catch(() => {});
+        fetchPendingPower().catch(() => {});
+      }
+    }, ms);
+  }
+
+  function applyMainSettings(persist = false) {
+    const root = document.documentElement;
+    root.setAttribute('data-physics', mainSettings.physics ? 'on' : 'off');
+    root.setAttribute('data-glass', mainSettings.glass ? 'on' : 'off');
+    root.setAttribute('data-compact', mainSettings.compact ? 'on' : 'off');
+    root.style.setProperty('--corner-gap', `${Number(mainSettings.cornerGap ?? 1.33)}px`);
+    root.style.setProperty('--card-radius', `${Number(mainSettings.cardRadius ?? 22)}px`);
+    applyTheme(mainSettings.light ? 'light' : 'dark');
+    state.showActivity = !!mainSettings.showActivity;
+    try { localStorage.setItem('mass_show_activity', state.showActivity ? '1' : '0'); } catch (_) {}
+    const actPanel = $('activity-panel');
+    if (actPanel) actPanel.classList.toggle('hidden', !state.showActivity);
+    if ($('auto-sync-toggle')) $('auto-sync-toggle').checked = !!mainSettings.autoSync;
+    if ($('desk-fps')) $('desk-fps').value = String(mainSettings.desktopFps || 12);
+    if ($('desk-quality')) $('desk-quality').value = String(mainSettings.desktopQuality || 70);
+    restartAutoSyncTimer();
+
+    // Sync Main Settings UI controls
+    const boolMap = {
+      'mset-bool-physics': 'physics',
+      'mset-bool-glass': 'glass',
+      'mset-bool-light': 'light',
+      'mset-bool-activity': 'showActivity',
+      'mset-bool-compact': 'compact',
+      'mset-bool-slidepower': 'slidePower',
+      'mset-bool-autosync': 'autoSync'
+    };
+    Object.entries(boolMap).forEach(([id, key]) => {
+      const el = $(id);
+      if (el) el.setAttribute('aria-checked', String(!!mainSettings[key]));
+    });
+    const varMap = {
+      'mset-var-gap': 'cornerGap',
+      'mset-var-radius': 'cardRadius',
+      'mset-var-syncsec': 'syncIntervalSec',
+      'mset-var-cpu-warn': 'cpuWarn',
+      'mset-var-cpu-crit': 'cpuCrit',
+      'mset-var-ram-warn': 'ramWarn',
+      'mset-var-ram-crit': 'ramCrit',
+      'mset-var-disk-warn': 'diskWarn',
+      'mset-var-disk-crit': 'diskCrit',
+      'mset-var-temp-warn': 'tempWarn',
+      'mset-var-temp-crit': 'tempCrit',
+      'mset-var-fps': 'desktopFps',
+      'mset-var-qual': 'desktopQuality',
+      'mset-var-powersec': 'powerGraceSec'
+    };
+    Object.entries(varMap).forEach(([id, key]) => {
+      const el = $(id);
+      if (el && document.activeElement !== el) el.value = String(mainSettings[key]);
+    });
+    if (persist) {
+      try { localStorage.setItem(MAIN_SETTINGS_KEY, JSON.stringify(mainSettings)); } catch (_) {}
+    }
+    requestAnimationFrame(repositionAllThumbs);
+  }
+
+  // Bind all Main Settings boolean slide switches
+  [
+    ['mset-bool-physics', 'physics'],
+    ['mset-bool-glass', 'glass'],
+    ['mset-bool-light', 'light'],
+    ['mset-bool-activity', 'showActivity'],
+    ['mset-bool-compact', 'compact'],
+    ['mset-bool-slidepower', 'slidePower'],
+    ['mset-bool-autosync', 'autoSync']
+  ].forEach(([id, key]) => {
+    const el = $(id);
+    if (el) el.onclick = () => {
+      mainSettings[key] = !mainSettings[key];
+      applyMainSettings(true);
+    };
+  });
+
+  if ($('mset-save-btn')) $('mset-save-btn').onclick = () => {
+    mainSettings.cornerGap = Math.max(0, Math.min(8, Number($('mset-var-gap')?.value ?? 1.33)));
+    mainSettings.cardRadius = Math.max(8, Math.min(32, Number($('mset-var-radius')?.value ?? 22)));
+    mainSettings.syncIntervalSec = Math.max(2, Math.min(120, Number($('mset-var-syncsec')?.value ?? 5)));
+    mainSettings.cpuWarn = Number($('mset-var-cpu-warn')?.value ?? 80);
+    mainSettings.cpuCrit = Number($('mset-var-cpu-crit')?.value ?? 92);
+    mainSettings.ramWarn = Number($('mset-var-ram-warn')?.value ?? 80);
+    mainSettings.ramCrit = Number($('mset-var-ram-crit')?.value ?? 92);
+    mainSettings.diskWarn = Number($('mset-var-disk-warn')?.value ?? 80);
+    mainSettings.diskCrit = Number($('mset-var-disk-crit')?.value ?? 92);
+    mainSettings.tempWarn = Number($('mset-var-temp-warn')?.value ?? 75);
+    mainSettings.tempCrit = Number($('mset-var-temp-crit')?.value ?? 88);
+    mainSettings.desktopFps = Math.max(1, Math.min(30, Number($('mset-var-fps')?.value ?? 12)));
+    mainSettings.desktopQuality = Math.max(10, Math.min(100, Number($('mset-var-qual')?.value ?? 70)));
+    mainSettings.powerGraceSec = Math.max(0, Math.min(600, Number($('mset-var-powersec')?.value ?? 15)));
+    applyMainSettings(true);
+    toast('Main Settings saved and applied', 'ok');
+  };
+  if ($('mset-reset-btn')) $('mset-reset-btn').onclick = () => {
+    mainSettings = Object.assign({}, DEFAULT_MAIN_SETTINGS);
+    applyMainSettings(true);
+    toast('Main Settings reset to defaults', 'ok');
+  };
+  applyMainSettings(false);
 
   (async function init() {
     try {
