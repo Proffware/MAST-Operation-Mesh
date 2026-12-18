@@ -1,0 +1,6 @@
+# Exclude vendored libraries, wrapper jars, SBOMs, and E2E test harness scripts
+# from GitHub Linguist production-code language statistics.
+backend/webui/vendor/** linguist-vendored
+android/gradle/** linguist-vendored
+sbom/** linguist-generated
+tests/e2e/** linguist-generated

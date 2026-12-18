@@ -1,0 +1,16 @@
+build/
+build_*/
+certs/
+*.key
+*.crt
+*.pem
+license.mass
+mass_state.db*
+webui_token.txt
+webui_live/
+.eus_backups/
+mass_secrets.key
+.mass_win*_config.cmd
+.mass_linux*_config.sh
+si_memory/
+*.log
