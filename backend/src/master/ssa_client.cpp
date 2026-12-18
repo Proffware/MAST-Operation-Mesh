@@ -1195,8 +1195,8 @@ std::vector<ProposedAction> resolve_proposed_actions(
 
 void set_llm_generation_config(const LlmGenerationConfig &cfg) {
   std::lock_guard<std::mutex> lock(g_gen_cfg_mutex);
-  g_gen_cfg.num_ctx = std::clamp(cfg.num_ctx, 4096, 1000000);
-  g_gen_cfg.max_tokens = std::clamp(cfg.max_tokens, 256, 65536);
+  g_gen_cfg.num_ctx = std::max(0, cfg.num_ctx);
+  g_gen_cfg.max_tokens = std::max(0, cfg.max_tokens);
   g_gen_cfg.temperature = std::clamp(cfg.temperature, 0.0, 2.0);
 }
 
@@ -1207,9 +1207,10 @@ LlmGenerationConfig get_llm_generation_config() {
 
 ContextCheckResult check_and_clamp_context_window(int requested_ctx) {
   ContextCheckResult res;
-  const int req = std::clamp(requested_ctx, 4096, 1000000);
+  const int req = std::max(0, requested_ctx);
   res.requested_ctx = req;
   res.effective_ctx = req;
+  res.clamped = false;
 
   double avail_gb = 0.0;
   double total_gb = 0.0;
@@ -1234,27 +1235,6 @@ ContextCheckResult check_and_clamp_context_window(int requested_ctx) {
 #endif
   res.avail_ram_gb = avail_gb;
   res.total_ram_gb = total_gb;
-
-  if (avail_gb > 0.0) {
-    int safe_cap = 1000000;
-    if (avail_gb < 3.5) safe_cap = 16384;
-    else if (avail_gb < 7.5) safe_cap = 32768;
-    else if (avail_gb < 14.0) safe_cap = 65536;
-    else if (avail_gb < 28.0) safe_cap = 131072;
-    else if (avail_gb < 56.0) safe_cap = 262144;
-    else if (avail_gb < 96.0) safe_cap = 524288;
-
-    if (req > safe_cap) {
-      res.effective_ctx = safe_cap;
-      res.clamped = true;
-      char buf[256];
-      std::snprintf(
-          buf, sizeof(buf),
-          "Bos bellek (%.1f GB / %.1f GB) %d token baglam icin yetersiz; guvenli sinir %d tokena dusuruldu.",
-          avail_gb, total_gb, req, safe_cap);
-      res.warning = buf;
-    }
-  }
   return res;
 }
 
@@ -1275,12 +1255,11 @@ int resolve_ollama_num_ctx() {
   if (!env_str.empty()) {
     char *endptr = nullptr;
     const long parsed = std::strtol(env_str.c_str(), &endptr, 10);
-    if (endptr != env_str.c_str() && parsed >= 4096) {
-      const int clamped_env = static_cast<int>(std::clamp<long>(parsed, 4096, 1000000));
-      return check_and_clamp_context_window(clamped_env).effective_ctx;
+    if (endptr != env_str.c_str() && parsed >= 0) {
+      return static_cast<int>(parsed);
     }
   }
-  return check_and_clamp_context_window(get_llm_generation_config().num_ctx).effective_ctx;
+  return std::max(0, get_llm_generation_config().num_ctx);
 }
 
 void set_custom_ai_endpoints(const std::vector<std::string> &endpoints) {
@@ -1922,7 +1901,7 @@ SsaQueryResponse stream_local_model(
   const int effective_timeout = (timeout_seconds < 600) ? 600 : timeout_seconds;
   const LlmGenerationConfig gen_cfg = get_llm_generation_config();
   const int effective_num_ctx = resolve_ollama_num_ctx();
-  const int effective_max_tokens = std::clamp(gen_cfg.max_tokens, 256, 65536);
+  const int effective_max_tokens = std::max(0, gen_cfg.max_tokens);
   const double effective_temp = std::clamp(gen_cfg.temperature, 0.0, 2.0);
 
   const std::string system_prompt =
@@ -1953,11 +1932,15 @@ SsaQueryResponse stream_local_model(
       user_msg["images"] = images_b64;
     }
 
+    nlohmann::json ollama_opts = {{"temperature", effective_temp}, {"num_predict", effective_max_tokens > 0 ? effective_max_tokens : -1}};
+    if (effective_num_ctx > 0) {
+      ollama_opts["num_ctx"] = effective_num_ctx;
+    }
     nlohmann::json req_body = {
         {"model", model_id},
         {"messages", nlohmann::json::array({{{"role", "system"}, {"content", system_prompt}}, std::move(user_msg)})},
         {"stream", true},
-        {"options", {{"num_ctx", effective_num_ctx}, {"num_predict", effective_max_tokens}, {"temperature", effective_temp}}}};
+        {"options", std::move(ollama_opts)}};
     if (with_tools) {
       req_body["tools"] = tools_schema;
     }
@@ -2157,7 +2140,7 @@ SsaQueryResponse stream_local_model_at(
 
   const int effective_timeout = (timeout_seconds < 600) ? 600 : timeout_seconds;
   const LlmGenerationConfig gen_cfg = get_llm_generation_config();
-  const int effective_max_tokens = std::clamp(gen_cfg.max_tokens, 256, 65536);
+  const int effective_max_tokens = std::max(0, gen_cfg.max_tokens);
   const double effective_temp = std::clamp(gen_cfg.temperature, 0.0, 2.0);
   const std::string runtime_label = eff_runtime.empty() ? "llama.cpp" : eff_runtime;
 
@@ -2193,8 +2176,10 @@ SsaQueryResponse stream_local_model_at(
         {"model", model_id},
         {"messages", nlohmann::json::array({{{"role", "system"}, {"content", system_prompt}}, std::move(user_msg)})},
         {"stream", true},
-        {"max_tokens", effective_max_tokens},
         {"temperature", effective_temp}};
+    if (effective_max_tokens > 0) {
+      req_body["max_tokens"] = effective_max_tokens;
+    }
     if (with_tools) {
       req_body["tools"] = tools_schema;
       req_body["tool_choice"] = "auto";

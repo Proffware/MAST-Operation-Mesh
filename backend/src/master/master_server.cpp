@@ -5779,8 +5779,8 @@ int MasterServer::run() {
             }
             if (has_key("runtime.llm_num_ctx") || has_key("runtime.llm_num_predict") || has_key("runtime.llm_temperature")) {
                 auto lcfg = ssa::get_llm_generation_config();
-                lcfg.num_ctx = std::clamp(cfg_store->get_int("runtime.llm_num_ctx"), 2048, 131072);
-                lcfg.max_tokens = std::clamp(cfg_store->get_int("runtime.llm_num_predict"), 128, 32768);
+                lcfg.num_ctx = std::max(0, cfg_store->get_int("runtime.llm_num_ctx"));
+                lcfg.max_tokens = std::max(0, cfg_store->get_int("runtime.llm_num_predict"));
                 lcfg.temperature = std::clamp(cfg_store->get_number("runtime.llm_temperature"), 0.0, 2.0);
                 ssa::set_llm_generation_config(lcfg);
             }
@@ -5906,10 +5906,10 @@ int MasterServer::run() {
                 auto lcfg = ssa::get_llm_generation_config();
                 const auto& gc = body["llm_config"];
                 if (gc.contains("num_ctx") && gc["num_ctx"].is_number_integer()) {
-                    lcfg.num_ctx = std::clamp(gc["num_ctx"].get<int>(), 2048, 131072);
+                    lcfg.num_ctx = std::max(0, gc["num_ctx"].get<int>());
                 }
                 if (gc.contains("max_tokens") && gc["max_tokens"].is_number_integer()) {
-                    lcfg.max_tokens = std::clamp(gc["max_tokens"].get<int>(), 256, 32768);
+                    lcfg.max_tokens = std::max(0, gc["max_tokens"].get<int>());
                 }
                 if (gc.contains("temperature") && gc["temperature"].is_number()) {
                     lcfg.temperature = std::clamp(gc["temperature"].get<double>(), 0.0, 2.0);

@@ -75,8 +75,8 @@ struct PendingActionRecord {
 };
 
 struct LlmGenerationConfig {
-    int num_ctx = 32768;       // 4096..1000000
-    int max_tokens = 4096;     // 256..65536
+    int num_ctx = 0;         // 0 = unlimited (model native context window)
+    int max_tokens = 0;      // 0 = unlimited output tokens
     double temperature = 0.2;
 };
 
