@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,19 +15,557 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Microsoft.Win32;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using Path = System.IO.Path;
+
+[assembly: AssemblyTitle("Mast Operation Mesh Installer")]
+[assembly: AssemblyDescription("Mast Operation Mesh V7.0.0 Setup, Updater & Uninstaller")]
+[assembly: AssemblyCompany("Proffware")]
+[assembly: AssemblyProduct("Mast Operation Mesh")]
+[assembly: AssemblyCopyright("Copyright (c) Proffware — GNU AGPLv3")]
+[assembly: AssemblyVersion("7.0.0.0")]
+[assembly: AssemblyFileVersion("7.0.0.0")]
 
 namespace MassPortalInstaller
 {
     public class App : Application
     {
         [STAThread]
-        public static void Main()
+        public static int Main(string[] args)
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072;
+
+            bool doUninstall = false;
+            bool doInstallMaster = false;
+            bool doRegisterOnly = false;
+            bool quiet = false;
+            bool purgeData = false;
+            bool autoStart = true;
+            bool preferLocal = false;
+            string customDir = null;
+            string customNodeId = null;
+            string customRole = null;
+
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = (args[i] ?? "").Trim();
+                    string low = a.ToLowerInvariant();
+                    if (low == "--uninstall" || low == "/uninstall")
+                    {
+                        doUninstall = true;
+                    }
+                    else if (low == "--install-master" || low == "/install-master")
+                    {
+                        doInstallMaster = true;
+                    }
+                    else if (low == "--register-only" || low == "/register-only")
+                    {
+                        doRegisterOnly = true;
+                    }
+                    else if (low == "--quiet" || low == "/quiet" || low == "--silent" || low == "/s" || low == "/silent")
+                    {
+                        quiet = true;
+                    }
+                    else if (low == "--purge-data")
+                    {
+                        purgeData = true;
+                    }
+                    else if (low == "--no-autostart")
+                    {
+                        autoStart = false;
+                    }
+                    else if (low == "--prefer-local")
+                    {
+                        preferLocal = true;
+                    }
+                    else if (low == "--dir" && i + 1 < args.Length)
+                    {
+                        customDir = args[++i];
+                    }
+                    else if (low.StartsWith("--dir="))
+                    {
+                        customDir = a.Substring(6).Trim('"');
+                    }
+                    else if (low == "--node-id" && i + 1 < args.Length)
+                    {
+                        customNodeId = args[++i];
+                    }
+                    else if (low.StartsWith("--node-id="))
+                    {
+                        customNodeId = a.Substring(10).Trim('"');
+                    }
+                    else if (low == "--role" && i + 1 < args.Length)
+                    {
+                        customRole = args[++i];
+                    }
+                    else if (low.StartsWith("--role="))
+                    {
+                        customRole = a.Substring(7).Trim('"');
+                    }
+                }
+            }
+
+            string installDir = string.IsNullOrWhiteSpace(customDir)
+                ? MassPortalInstaller.MainWindow.DetectDefaultInstallDir()
+                : customDir.Trim().Trim('"');
+
+            if (doRegisterOnly)
+            {
+                var logLines = new List<string>();
+                Action<string> logger = delegate(string msg) { logLines.Add(msg); };
+                string ver = MassPortalInstaller.MainWindow.ReadInstalledVersion(installDir);
+                string tag = MassPortalInstaller.MainWindow.ReadInstalledTag(installDir);
+                bool isMaster = File.Exists(Path.Combine(installDir, @"build\Release\mass_master.exe")) ||
+                                File.Exists(Path.Combine(installDir, "mass_state.db"));
+                bool ok = WindowsRegistration.RegisterWindowsApp(installDir, ver, tag, isMaster, logger);
+                if (!quiet)
+                {
+                    MessageBox.Show(
+                        ok
+                            ? ("Mast Operation Mesh registered in Windows Apps & Features and Start Menu.\n\n" + string.Join("\n", logLines.ToArray()))
+                            : ("Registration failed.\n\n" + string.Join("\n", logLines.ToArray())),
+                        "Mast Operation Mesh",
+                        MessageBoxButton.OK,
+                        ok ? MessageBoxImage.Information : MessageBoxImage.Error);
+                }
+                return ok ? 0 : 1;
+            }
+
+            if (doUninstall)
+            {
+                bool ok = WindowsRegistration.RunUninstallCli(installDir, quiet, purgeData);
+                return ok ? 0 : 1;
+            }
+
+            if (doInstallMaster || quiet)
+            {
+                string nodeId = string.IsNullOrWhiteSpace(customNodeId) ? Environment.MachineName : customNodeId;
+                string role = string.IsNullOrWhiteSpace(customRole) ? "workstation" : customRole;
+                bool ok = MassPortalInstaller.MainWindow.RunSilentMasterInstall(installDir, nodeId, role, autoStart, preferLocal);
+                return ok ? 0 : 1;
+            }
+
             var app = new App();
             app.Run(new MainWindow());
+            return 0;
+        }
+    }
+
+    internal static class WindowsRegistration
+    {
+        public const string UninstallRegSubKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MastOperationMesh";
+        public const string UninstallRegSubKeyWow = @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\MastOperationMesh";
+        private const string StartMenuFolderName = "Mast Operation Mesh";
+
+        public static string ResolveInstallRoot(string installDir)
+        {
+            if (string.IsNullOrWhiteSpace(installDir))
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "MAST-Operation-Mesh");
+            }
+            string full = Path.GetFullPath(installDir.Trim().TrimEnd('\\', '/'));
+            string leaf = Path.GetFileName(full);
+            if (string.Equals(leaf, "backend", StringComparison.OrdinalIgnoreCase))
+            {
+                string parent = Path.GetDirectoryName(full);
+                if (!string.IsNullOrEmpty(parent)) return parent;
+            }
+            return full;
+        }
+
+        private static int EstimateSizeKb(string rootDir)
+        {
+            try
+            {
+                if (!Directory.Exists(rootDir)) return 1024;
+                long total = 0;
+                foreach (string f in Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories))
+                {
+                    try { total += new FileInfo(f).Length; } catch { }
+                }
+                long kb = total / 1024;
+                if (kb < 1024) kb = 1024;
+                if (kb > int.MaxValue) kb = int.MaxValue;
+                return (int)kb;
+            }
+            catch
+            {
+                return 1024;
+            }
+        }
+
+        private static string GetCurrentExePath()
+        {
+            try
+            {
+                using (Process proc = Process.GetCurrentProcess())
+                {
+                    if (proc.MainModule != null && !string.IsNullOrEmpty(proc.MainModule.FileName))
+                    {
+                        return proc.MainModule.FileName;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                return Assembly.GetExecutingAssembly().Location;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void CreateShortcut(string lnkPath, string targetPath, string arguments, string workingDir, string description, Action<string> log)
+        {
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null)
+                {
+                    if (log != null) log("[WARN] WScript.Shell COM unavailable; skipped shortcut: " + Path.GetFileName(lnkPath));
+                    return;
+                }
+                object shell = Activator.CreateInstance(shellType);
+                object shortcut = shellType.InvokeMember(
+                    "CreateShortcut",
+                    BindingFlags.InvokeMethod,
+                    null,
+                    shell,
+                    new object[] { lnkPath });
+                if (shortcut == null) return;
+                Type scType = shortcut.GetType();
+                scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });
+                if (!string.IsNullOrEmpty(arguments))
+                    scType.InvokeMember("Arguments", BindingFlags.SetProperty, null, shortcut, new object[] { arguments });
+                if (!string.IsNullOrEmpty(workingDir))
+                    scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });
+                if (!string.IsNullOrEmpty(description))
+                    scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { description });
+                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { targetPath + ",0" });
+                scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("[WARN] Failed to create shortcut '" + Path.GetFileName(lnkPath) + "': " + ex.Message);
+            }
+        }
+
+        public static bool RegisterWindowsApp(string installDir, string version, string releaseTag, bool isMaster, Action<string> log)
+        {
+            try
+            {
+                string installRoot = ResolveInstallRoot(installDir);
+                Directory.CreateDirectory(installRoot);
+
+                string uninstallerExe = Path.Combine(installRoot, "Mast-Operation-Mesh-Installer.exe");
+                string currentExe = GetCurrentExePath();
+                if (!string.IsNullOrEmpty(currentExe) && File.Exists(currentExe))
+                {
+                    string srcFull = Path.GetFullPath(currentExe);
+                    string dstFull = Path.GetFullPath(uninstallerExe);
+                    if (!string.Equals(srcFull, dstFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Copy(srcFull, dstFull, true);
+                    }
+                }
+
+                string cleanVer = string.IsNullOrWhiteSpace(version) ? "7.0.0" : version.Trim();
+                string cleanTag = string.IsNullOrWhiteSpace(releaseTag) ? ("v" + cleanVer) : releaseTag.Trim();
+                int sizeKb = EstimateSizeKb(installRoot);
+                string uninstallCmd = string.Format("\"{0}\" --uninstall --dir \"{1}\"", uninstallerExe, installDir);
+                string quietUninstallCmd = string.Format("\"{0}\" --uninstall --quiet --dir \"{1}\"", uninstallerExe, installDir);
+
+                using (RegistryKey key = Registry.LocalMachine.CreateSubKey(UninstallRegSubKey))
+                {
+                    if (key == null)
+                    {
+                        if (log != null) log("[ERROR] Could not open HKLM Uninstall registry key.");
+                        return false;
+                    }
+                    key.SetValue("DisplayName", "Mast Operation Mesh", RegistryValueKind.String);
+                    key.SetValue("DisplayVersion", cleanVer, RegistryValueKind.String);
+                    key.SetValue("Publisher", "Proffware", RegistryValueKind.String);
+                    key.SetValue("InstallLocation", installRoot, RegistryValueKind.String);
+                    key.SetValue("DisplayIcon", uninstallerExe + ",0", RegistryValueKind.String);
+                    key.SetValue("UninstallString", uninstallCmd, RegistryValueKind.String);
+                    key.SetValue("QuietUninstallString", quietUninstallCmd, RegistryValueKind.String);
+                    key.SetValue("URLInfoAbout", "https://github.com/Proffware/MAST-Operation-Mesh", RegistryValueKind.String);
+                    key.SetValue("HelpLink", "https://github.com/Proffware/MAST-Operation-Mesh/issues", RegistryValueKind.String);
+                    key.SetValue("URLUpdateInfo", "https://github.com/Proffware/MAST-Operation-Mesh/releases", RegistryValueKind.String);
+                    key.SetValue("Comments", "Free, open-source (GNU AGPLv3) self-hosted RMM & local AI orchestration platform (" + cleanTag + ")", RegistryValueKind.String);
+                    key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"), RegistryValueKind.String);
+                    key.SetValue("NoModify", 1, RegistryValueKind.DWord);
+                    key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+                    key.SetValue("EstimatedSize", sizeKb, RegistryValueKind.DWord);
+                }
+
+                string commonPrograms = Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms);
+                if (!string.IsNullOrEmpty(commonPrograms))
+                {
+                    string smDir = Path.Combine(commonPrograms, StartMenuFolderName);
+                    Directory.CreateDirectory(smDir);
+                    CreateShortcut(
+                        Path.Combine(smDir, "Mast Operation Mesh Manager.lnk"),
+                        uninstallerExe,
+                        "",
+                        installRoot,
+                        "Mast Operation Mesh Setup, Updater & Fleet Manager",
+                        log);
+                    CreateShortcut(
+                        Path.Combine(smDir, "Uninstall Mast Operation Mesh.lnk"),
+                        uninstallerExe,
+                        string.Format("--uninstall --dir \"{0}\"", installDir),
+                        installRoot,
+                        "Uninstall Mast Operation Mesh",
+                        log);
+                    if (isMaster)
+                    {
+                        string urlPath = Path.Combine(smDir, "Mast Operation Mesh WebUI.url");
+                        string urlContent =
+                            "[InternetShortcut]\r\n" +
+                            "URL=http://127.0.0.1:6280\r\n" +
+                            "IconFile=" + uninstallerExe + "\r\n" +
+                            "IconIndex=0\r\n";
+                        File.WriteAllText(urlPath, urlContent, new UTF8Encoding(false));
+                    }
+                }
+
+                if (log != null) log("[OK] Registered in Windows Apps & Features and Start Menu: " + installRoot);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("[ERROR] Windows registration failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        private static void RunSilentCmd(string exe, string args)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(exe, args)
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(10000);
+                }
+            }
+            catch { }
+        }
+
+        public static bool IsRunningInsideDir(string rootDir)
+        {
+            try
+            {
+                string currentExe = GetCurrentExePath();
+                if (string.IsNullOrEmpty(currentExe) || string.IsNullOrEmpty(rootDir)) return false;
+                string exeFull = Path.GetFullPath(currentExe);
+                string rootFull = Path.GetFullPath(rootDir).TrimEnd('\\') + "\\";
+                return exeFull.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool RunUninstallCli(string installDir, bool quiet, bool purgeData)
+        {
+            bool scheduledSelfDelete = false;
+            bool ok = PerformUninstall(installDir, quiet, purgeData, delegate(string m) { }, out scheduledSelfDelete);
+            if (!quiet && ok)
+            {
+                MessageBox.Show(
+                    "Mast Operation Mesh has been uninstalled.",
+                    "Mast Operation Mesh",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+            }
+            return ok;
+        }
+
+        public static bool PerformUninstall(string installDir, bool quiet, bool purgeDataArg, Action<string> log, out bool scheduledSelfDelete)
+        {
+            scheduledSelfDelete = false;
+            string installRoot = ResolveInstallRoot(installDir);
+            bool purgeData = purgeDataArg;
+
+            if (!quiet)
+            {
+                var confirm = MessageBox.Show(
+                    "Uninstall Mast Operation Mesh from:\n" + installRoot + "\n\nThis will stop services, remove scheduled tasks, firewall rules, Start Menu shortcuts, and the Apps & Features entry.",
+                    "Uninstall Mast Operation Mesh",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes) return false;
+
+                if (!purgeData)
+                {
+                    var purgeAns = MessageBox.Show(
+                        "Also delete saved data (database, mTLS certificates, config.json, logs, and SI Mesh memory)?\n\nChoose Yes for a full clean removal, or No to keep your data files.",
+                        "Uninstall Mast Operation Mesh",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    purgeData = (purgeAns == MessageBoxResult.Yes);
+                }
+            }
+            else if (!purgeDataArg)
+            {
+                // Silent uninstall (e.g. WinGet) defaults to clean full removal.
+                purgeData = true;
+            }
+
+            try
+            {
+                if (log != null) log("Stopping Mast Operation Mesh processes...");
+                foreach (string name in new[] { "mass_node", "mass_master", "cloudflared" })
+                {
+                    foreach (Process p in Process.GetProcessesByName(name))
+                    {
+                        try { p.Kill(); p.WaitForExit(3000); } catch { }
+                    }
+                }
+                System.Threading.Thread.Sleep(700);
+
+                if (log != null) log("Removing scheduled tasks...");
+                foreach (string taskName in new[] { "MAST_Operation_Mesh_Autostart", "MAST_Node_Autostart", "MASS_Portal_Autostart", "MASS_Node_Autostart" })
+                {
+                    RunSilentCmd("schtasks", "/Delete /TN \"" + taskName + "\" /F");
+                }
+
+                if (log != null) log("Removing Windows Firewall rules...");
+                foreach (string ruleName in new[] { "MAST Operation Mesh 6277", "MAST Discovery UDP 6277", "MAST Master mTLS 8444", "MAST Node mTLS 8445", "MAST Operation Mesh WebUI 6280" })
+                {
+                    RunSilentCmd("netsh", "advfirewall firewall delete rule name=\"" + ruleName + "\"");
+                }
+
+                if (log != null) log("Removing Start Menu shortcuts...");
+                foreach (string baseDir in new[]
+                {
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs)
+                })
+                {
+                    if (string.IsNullOrEmpty(baseDir)) continue;
+                    string smDir = Path.Combine(baseDir, StartMenuFolderName);
+                    try { if (Directory.Exists(smDir)) Directory.Delete(smDir, true); } catch { }
+                }
+
+                if (log != null) log("Removing Apps & Features registry entry...");
+                try { Registry.LocalMachine.DeleteSubKeyTree(UninstallRegSubKey, false); } catch { }
+                try { Registry.LocalMachine.DeleteSubKeyTree(UninstallRegSubKeyWow, false); } catch { }
+
+                string currentExe = GetCurrentExePath();
+                string uninstallerInRoot = Path.Combine(installRoot, "Mast-Operation-Mesh-Installer.exe");
+                bool selfInRoot = IsRunningInsideDir(installRoot);
+
+                if (Directory.Exists(installRoot))
+                {
+                    if (purgeData)
+                    {
+                        if (log != null) log("Removing installation directory: " + installRoot);
+                        foreach (string entry in Directory.GetFileSystemEntries(installRoot))
+                        {
+                            try
+                            {
+                                string fullEntry = Path.GetFullPath(entry);
+                                if (selfInRoot && !string.IsNullOrEmpty(currentExe) &&
+                                    string.Equals(fullEntry, Path.GetFullPath(currentExe), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    continue;
+                                }
+                                if (Directory.Exists(entry)) Directory.Delete(entry, true);
+                                else File.Delete(entry);
+                            }
+                            catch { }
+                        }
+
+                        if (selfInRoot)
+                        {
+                            scheduledSelfDelete = true;
+                            var sdPsi = new ProcessStartInfo("cmd.exe",
+                                string.Format("/c ping 127.0.0.1 -n 3 > nul & rd /s /q \"{0}\"", installRoot))
+                            {
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                WindowStyle = ProcessWindowStyle.Hidden
+                            };
+                            Process.Start(sdPsi);
+                        }
+                        else
+                        {
+                            try { Directory.Delete(installRoot, true); } catch { }
+                        }
+                    }
+                    else
+                    {
+                        if (log != null) log("Removing program binaries while keeping data files...");
+                        string[] dirsToDelete = new[]
+                        {
+                            Path.Combine(installDir, "build"),
+                            Path.Combine(installDir, "webui")
+                        };
+                        foreach (string d in dirsToDelete)
+                        {
+                            try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch { }
+                        }
+                        string[] filesToDelete = new[]
+                        {
+                            Path.Combine(installDir, "start_mass_v3.bat"),
+                            Path.Combine(installDir, "setup_mass_node_v3.bat"),
+                            Path.Combine(installDir, "install_mass_service_win.bat"),
+                            Path.Combine(installDir, "VERSION"),
+                            Path.Combine(installDir, "RELEASE_TAG")
+                        };
+                        foreach (string f in filesToDelete)
+                        {
+                            try { if (File.Exists(f)) File.Delete(f); } catch { }
+                        }
+
+                        if (File.Exists(uninstallerInRoot))
+                        {
+                            if (selfInRoot && !string.IsNullOrEmpty(currentExe) &&
+                                string.Equals(Path.GetFullPath(uninstallerInRoot), Path.GetFullPath(currentExe), StringComparison.OrdinalIgnoreCase))
+                            {
+                                scheduledSelfDelete = true;
+                                var sdPsi = new ProcessStartInfo("cmd.exe",
+                                    string.Format("/c ping 127.0.0.1 -n 3 > nul & del /f /q \"{0}\"", uninstallerInRoot))
+                                {
+                                    UseShellExecute = false,
+                                    CreateNoWindow = true,
+                                    WindowStyle = ProcessWindowStyle.Hidden
+                                };
+                                Process.Start(sdPsi);
+                            }
+                            else
+                            {
+                                try { File.Delete(uninstallerInRoot); } catch { }
+                            }
+                        }
+                    }
+                }
+
+                if (log != null) log("[OK] Mast Operation Mesh uninstalled.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("[ERROR] Uninstall failed: " + ex.Message);
+                return false;
+            }
         }
     }
 
@@ -39,7 +578,7 @@ namespace MassPortalInstaller
     public class MainWindow : Window
     {
         private const string TargetVersion = "7.0.0";
-        private const string FallbackReleaseTag = "EUS-7.0-rc5";
+        private const string FallbackReleaseTag = "EUS-7.0-rc7";
         private const string GithubRepo = "Proffware/MAST-Operation-Mesh";
 
         internal class ReleaseInfo
@@ -88,7 +627,7 @@ namespace MassPortalInstaller
 
         private TextBox _mgDirBox;
         private TextBlock _mgStatusText;
-        private Button _mgRefreshBtn, _mgUpdateBtn, _mgWebUiBtn, _mgJoinBtn, _mgPairBtn, _mgRestartBtn, _mgStopBtn, _mgRepairCertBtn;
+        private Button _mgRefreshBtn, _mgUpdateBtn, _mgWebUiBtn, _mgJoinBtn, _mgPairBtn, _mgRestartBtn, _mgStopBtn, _mgRepairCertBtn, _mgUninstallBtn;
 
         private ProgressBar _progressBar;
         private TextBlock _statusLine;
@@ -591,6 +1130,10 @@ namespace MassPortalInstaller
             _mgStopBtn.BorderBrush = DangerBrush;
             _mgStopBtn.Foreground = DangerBrush;
             _mgStopBtn.Click += async (s, e) => await StopServicesAsync();
+            _mgUninstallBtn = MakeButton("", false, double.NaN, 36); _mgUninstallBtn.Margin = new Thickness(0, 0, 8, 8);
+            _mgUninstallBtn.BorderBrush = DangerBrush;
+            _mgUninstallBtn.Foreground = DangerBrush;
+            _mgUninstallBtn.Click += async (s, e) => await RunGuiUninstallAsync();
 
             row1.Children.Add(_mgUpdateBtn);
             row1.Children.Add(_mgWebUiBtn);
@@ -599,6 +1142,7 @@ namespace MassPortalInstaller
             row1.Children.Add(_mgRepairCertBtn);
             row1.Children.Add(_mgRestartBtn);
             row1.Children.Add(_mgStopBtn);
+            row1.Children.Add(_mgUninstallBtn);
             Grid.SetRow(row1, 2);
             g.Children.Add(row1);
 
@@ -666,6 +1210,7 @@ namespace MassPortalInstaller
             _mgRepairCertBtn.Content = T("Yerel Sertifikaları Onar", "Repair Local Certs");
             _mgRestartBtn.Content = T("Yeniden Başlat", "Restart Services");
             _mgStopBtn.Content = T("Servisleri Durdur", "Stop Services");
+            if (_mgUninstallBtn != null) _mgUninstallBtn.Content = T("Uygulamayı Kaldır", "Uninstall");
 
             if (!_busy)
                 _statusLine.Text = T("Hazır. Yönetici yetkisi aktif.", "Ready. Administrator privileges active.");
@@ -687,6 +1232,12 @@ namespace MassPortalInstaller
 
         private void Log(string msg)
         {
+            if (_silentLog != null)
+            {
+                _silentLog(msg);
+                return;
+            }
+            if (_logBox == null) return;
             Dispatcher.Invoke(new Action(() =>
             {
                 _logBox.AppendText("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + Environment.NewLine);
@@ -713,6 +1264,7 @@ namespace MassPortalInstaller
                 if (_mgUpdateBtn != null) _mgUpdateBtn.IsEnabled = !busy;
                 _mgRestartBtn.IsEnabled = !busy;
                 _mgStopBtn.IsEnabled = !busy;
+                if (_mgUninstallBtn != null) _mgUninstallBtn.IsEnabled = !busy;
                 _mgRepairCertBtn.IsEnabled = !busy;
                 _mgJoinBtn.IsEnabled = !busy;
                 _mgPairBtn.IsEnabled = !busy;
@@ -732,12 +1284,42 @@ namespace MassPortalInstaller
             return string.IsNullOrEmpty(s) ? "mass-node-01" : s;
         }
 
-        private static string DetectDefaultInstallDir()
+        internal static string DetectDefaultInstallDir()
         {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 "MAST-Operation-Mesh",
                 "backend");
+        }
+
+        internal static string ReadInstalledVersion(string installDir)
+        {
+            try
+            {
+                string vp = Path.Combine(installDir, "VERSION");
+                if (File.Exists(vp))
+                {
+                    string v = File.ReadAllText(vp).Trim();
+                    if (!string.IsNullOrEmpty(v)) return v;
+                }
+            }
+            catch { }
+            return TargetVersion;
+        }
+
+        internal static string ReadInstalledTag(string installDir)
+        {
+            try
+            {
+                string tp = Path.Combine(installDir, "RELEASE_TAG");
+                if (File.Exists(tp))
+                {
+                    string t = File.ReadAllText(tp).Trim();
+                    if (!string.IsNullOrEmpty(t)) return t;
+                }
+            }
+            catch { }
+            return FallbackReleaseTag;
         }
 
         private void BrowseFolder(TextBox target)
@@ -1406,6 +1988,10 @@ namespace MassPortalInstaller
                 SetProgress(85, T("Master + WebUI (:6280) + Yerel Node başlatılıyor...", "Starting Master + WebUI (:6280) + Local Node..."));
                 await Task.Run(() => StartMasterAndLocalNode(dir, nodeId, role, lanIp));
 
+                string instVer = ReadInstalledVersion(dir);
+                string instTag = ReadInstalledTag(dir);
+                await Task.Run(() => WindowsRegistration.RegisterWindowsApp(dir, instVer, instTag, true, Log));
+
                 bool ok6277 = await ProbePortAsync(6277, 15);
                 bool ok6280 = await ProbePortAsync(6280, 15);
 
@@ -1509,6 +2095,10 @@ namespace MassPortalInstaller
                     Process.Start(nPsi);
                 });
 
+                string instVer = ReadInstalledVersion(dir);
+                string instTag = ReadInstalledTag(dir);
+                await Task.Run(() => WindowsRegistration.RegisterWindowsApp(dir, instVer, instTag, false, Log));
+
                 bool ok8445 = await ProbePortAsync(8445, 10);
                 SetProgress(100, ok8445
                     ? T(string.Format("Bağlandı! '{0}' şimdi Master ({1}) panelinde çevrimiçi.", nodeId, masterIp),
@@ -1609,6 +2199,122 @@ namespace MassPortalInstaller
             finally { SetBusy(false); }
         }
 
+        private async Task RunGuiUninstallAsync()
+        {
+            if (_busy) return;
+            string dir = _mgDirBox != null ? _mgDirBox.Text.Trim() : DetectDefaultInstallDir();
+            if (string.IsNullOrEmpty(dir)) dir = DetectDefaultInstallDir();
+
+            SetBusy(true);
+            try
+            {
+                bool selfDelete = false;
+                bool ok = await Task.Run(() =>
+                {
+                    bool sd = false;
+                    bool res = false;
+                    Dispatcher.Invoke(new Action(() =>
+                    {
+                        res = WindowsRegistration.PerformUninstall(dir, false, false, Log, out sd);
+                    }));
+                    selfDelete = sd;
+                    return res;
+                });
+
+                if (ok)
+                {
+                    SetProgress(0, T("Mast Operation Mesh kaldırıldı.", "Mast Operation Mesh uninstalled."));
+                    RefreshManageStatus();
+                    if (selfDelete)
+                    {
+                        Close();
+                    }
+                }
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        internal static bool RunSilentMasterInstall(string dir, string rawNodeId, string role, bool autoStart, bool preferLocal)
+        {
+            string logPath = null;
+            Action<string> fileLog = delegate(string msg)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(logPath)) return;
+                    Directory.CreateDirectory(Path.GetDirectoryName(logPath));
+                    File.AppendAllText(logPath, "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg + Environment.NewLine, new UTF8Encoding(false));
+                }
+                catch { }
+            };
+
+            try
+            {
+                Directory.CreateDirectory(dir);
+                logPath = Path.Combine(dir, @"logs\installer.log");
+                fileLog("Starting silent Master installation into: " + dir);
+
+                var mw = new MainWindow(true);
+                string nodeId = SanitizeNodeId(rawNodeId);
+                string safeRole = string.IsNullOrWhiteSpace(role) ? "workstation" : role.Trim();
+
+                mw._silentLog = fileLog;
+                mw.StopAllMassProcesses();
+                bool okBin = mw.InstallBinariesAsync(dir, preferLocal).GetAwaiter().GetResult();
+                if (!okBin)
+                {
+                    fileLog("[ERROR] Binary installation failed.");
+                    return false;
+                }
+
+                string lanIp = DetectLanIp();
+                File.WriteAllText(Path.Combine(dir, ".mass_win_config.cmd"),
+                    string.Format("set \"SAVED_NODE_ID={0}\"\r\nset \"SAVED_NODE_ROLE={1}\"\r\n", nodeId, safeRole), new UTF8Encoding(false));
+
+                if (!mw.EnsureMasterCerts(dir, nodeId, lanIp))
+                {
+                    fileLog("[ERROR] Certificate generation failed.");
+                    return false;
+                }
+
+                mw.ConfigureFirewall(true);
+                if (autoStart)
+                {
+                    string startBat = Path.Combine(dir, "start_mass_v3.bat");
+                    if (File.Exists(startBat))
+                    {
+                        mw.RunProc("schtasks", "/Delete /TN \"MASS_Portal_Autostart\" /F", null, null);
+                        mw.RunProc("schtasks", string.Format("/Create /TN \"MAST_Operation_Mesh_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", startBat), null, null);
+                    }
+                }
+
+                mw.StartMasterAndLocalNode(dir, nodeId, safeRole, lanIp);
+
+                string instVer = ReadInstalledVersion(dir);
+                string instTag = ReadInstalledTag(dir);
+                WindowsRegistration.RegisterWindowsApp(dir, instVer, instTag, true, fileLog);
+
+                bool ok6280 = mw.ProbePortAsync(6280, 15).GetAwaiter().GetResult();
+                fileLog("[OK] Silent install finished. WebUI :6280 listening=" + ok6280);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                fileLog("[ERROR] Silent install exception: " + ex.Message);
+                return false;
+            }
+        }
+
+        private Action<string> _silentLog = null;
+
+        private MainWindow(bool silentMode)
+        {
+            // Headless helper instance used by RunSilentMasterInstall; avoids constructing WPF controls.
+        }
+
         private async Task CheckAndApplyUpdateAsync(string dir)
         {
             if (string.IsNullOrEmpty(dir))
@@ -1673,6 +2379,9 @@ namespace MassPortalInstaller
                 }
 
                 if (_versionBadgeLbl != null) _versionBadgeLbl.Text = "Latest: " + rel.Tag;
+                bool isMasterInst = File.Exists(Path.Combine(dir, @"build\Release\mass_master.exe")) ||
+                                    File.Exists(Path.Combine(dir, "mass_state.db"));
+                await Task.Run(() => WindowsRegistration.RegisterWindowsApp(dir, rel.Version, rel.Tag, isMasterInst, Log));
                 SetProgress(100, T("Başarıyla güncellendi: " + rel.Tag, "Successfully updated to: " + rel.Tag));
                 RefreshManageStatus();
             }

@@ -50,8 +50,9 @@
 
 ### Windows
 1. Download **`Mast-Operation-Mesh-Installer.exe`** (and `SHA256SUMS.txt` to verify) from [GitHub Releases](https://github.com/Proffware/MAST-Operation-Mesh/releases).
-2. Run the installer as Administrator to set up the Master server, local Node agent, WebUI (`http://127.0.0.1:6280`), mTLS certificates, and firewall rules under `C:\Program Files\MAST-Operation-Mesh\backend`.
+2. Run the installer as Administrator to set up the Master server, local Node agent, WebUI (`http://127.0.0.1:6280`), mTLS certificates, firewall rules, Start Menu shortcuts, and **Windows Apps & Features** registration (with built-in `--uninstall` and silent `--install-master --quiet` support) under `C:\Program Files\MAST-Operation-Mesh`.
 3. To add another machine, generate a single-use Join Token from the WebUI and run the installer or `setup_mass_node_v3.bat` on that node.
+4. Ready-to-submit **WinGet** manifests (`Proffware.MastOperationMesh`) live in `installer/windows/winget/` — see [`docs/WINDOWS_SIGNING_AND_DISTRIBUTION.md`](docs/WINDOWS_SIGNING_AND_DISTRIBUTION.md).
 
 ### Linux (x64 & ARM64)
 ```bash
@@ -121,6 +122,7 @@ tests/e2e/             # End-to-end Python test harness
 ## Documentation
 
 - [`SECURITY.md`](SECURITY.md) — Threat model, security controls, and reporting policy.
+- [`docs/WINDOWS_SIGNING_AND_DISTRIBUTION.md`](docs/WINDOWS_SIGNING_AND_DISTRIBUTION.md) — Free Windows Apps & Features registration, WinGet manifests, SignPath Foundation signing policy, and Microsoft WDSI submission.
 - [`CHANGELOG.md`](CHANGELOG.md) — Version and release candidate history.
 - [`RELAY_ARCHITECTURE_DESIGN.md`](RELAY_ARCHITECTURE_DESIGN.md) — Planned NAT relay design (Rev 3).
 - [`RMM_ROADMAP_V7.md`](RMM_ROADMAP_V7.md) — V7 roadmap and milestone notes.

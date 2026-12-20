@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# Before submitting a PR to microsoft/winget-pkgs, run:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File installer/windows/winget/update_winget_manifest.ps1
+# to populate the exact uppercase SHA-256 hash of Mast-Operation-Mesh-Installer.exe.
+PackageIdentifier: Proffware.MastOperationMesh
+PackageVersion: 7.0.0-rc7
+InstallerType: exe
+Scope: machine
+UpgradeBehavior: install
+InstallerSwitches:
+  Silent: --install-master --quiet
+  SilentWithProgress: --install-master --quiet
+AppsAndFeaturesEntries:
+  - DisplayName: Mast Operation Mesh
+    Publisher: Proffware
+    DisplayVersion: 7.0.0
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Proffware/MAST-Operation-Mesh/releases/download/EUS-7.0-rc7/Mast-Operation-Mesh-Installer.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0

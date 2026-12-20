@@ -42,6 +42,99 @@ jobs:
           cmake --build backend/build --config Release --parallel
       - name: Run CTest unit suite
         run: ctest --test-dir backend/build -C Release --output-on-failure
+      - name: Build Mast-Operation-Mesh-Installer.exe
+        shell: pwsh
+        run: |
+          if (Test-Path 'installer\windows\build_installer.ps1') {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'installer\windows\build_installer.ps1'
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile Mast-Operation-Mesh-Installer.exe" }
+          }
+      - name: Optional Authenticode signing via SignPath Foundation
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          SIGNPATH_ARTIFACT_CONFIG_SLUG: ${{ secrets.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)) {
+            Write-Host "SignPath secrets not configured; skipping optional Authenticode signing."
+            exit 0
+          }
+          $orgId = $env:SIGNPATH_ORGANIZATION_ID.Trim()
+          $projectSlug = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG)) { 'mast-operation-mesh' } else { $env:SIGNPATH_PROJECT_SLUG.Trim() }
+          $policySlug = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_SIGNING_POLICY_SLUG)) { 'release-signing' } else { $env:SIGNPATH_SIGNING_POLICY_SLUG.Trim() }
+          $artifactCfg = if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ARTIFACT_CONFIG_SLUG)) { 'initial' } else { $env:SIGNPATH_ARTIFACT_CONFIG_SLUG.Trim() }
+
+          $signStage = Join-Path $env:RUNNER_TEMP 'signpath-stage'
+          New-Item -ItemType Directory -Force -Path $signStage | Out-Null
+          $targets = @(
+            @{ Src = 'backend\build\Release\mass_master.exe'; Name = 'mass_master.exe' },
+            @{ Src = 'backend\build\Release\mass_node.exe'; Name = 'mass_node.exe' },
+            @{ Src = 'backend\build\Release\mass-cli.exe'; Name = 'mass-cli.exe' },
+            @{ Src = 'installer\windows\Mast-Operation-Mesh-Installer.exe'; Name = 'Mast-Operation-Mesh-Installer.exe' }
+          )
+          foreach ($t in $targets) {
+            if (-not (Test-Path $t.Src)) { throw "Missing executable for signing: $($t.Src)" }
+            Copy-Item $t.Src (Join-Path $signStage $t.Name) -Force
+          }
+
+          $unsignedZip = Join-Path $env:RUNNER_TEMP 'signpath-unsigned.zip'
+          $signedZip = Join-Path $env:RUNNER_TEMP 'signpath-signed.zip'
+          $signedDir = Join-Path $env:RUNNER_TEMP 'signpath-signed'
+          Compress-Archive -Path "$signStage\*" -DestinationPath $unsignedZip -Force
+
+          $submitUrl = "https://app.signpath.io/API/v1/$orgId/SigningRequests"
+          $headers = @{ Authorization = "Bearer $($env:SIGNPATH_API_TOKEN)" }
+          $resp = & curl.exe -sS -f -X POST $submitUrl `
+            -H "Authorization: Bearer $($env:SIGNPATH_API_TOKEN)" `
+            -F "ProjectSlug=$projectSlug" `
+            -F "SigningPolicySlug=$policySlug" `
+            -F "ArtifactConfigurationSlug=$artifactCfg" `
+            -F "Artifact=@$unsignedZip" `
+            -D (Join-Path $env:RUNNER_TEMP 'signpath-headers.txt')
+          if ($LASTEXITCODE -ne 0) { throw "SignPath submission failed (curl exit $LASTEXITCODE)" }
+
+          $reqId = $null
+          $hdrContent = Get-Content (Join-Path $env:RUNNER_TEMP 'signpath-headers.txt') -ErrorAction SilentlyContinue
+          foreach ($line in $hdrContent) {
+            if ($line -match '(?i)^Location:\s*.*/SigningRequests/([0-9a-fA-F-]+)') {
+              $reqId = $Matches[1]
+              break
+            }
+          }
+          if (-not $reqId -and $resp) {
+            try { $reqId = ($resp | ConvertFrom-Json).signingRequestId } catch { }
+          }
+          if (-not $reqId) { throw "Could not determine SignPath signingRequestId from response." }
+          Write-Host "Submitted SignPath signing request: $reqId"
+
+          $statusUrl = "https://app.signpath.io/API/v1/$orgId/SigningRequests/$reqId"
+          $signed = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 10
+            $st = Invoke-RestMethod -Uri $statusUrl -Headers $headers -Method Get
+            Write-Host "SignPath status [$i]: $($st.status)"
+            if ($st.status -eq 'Completed') { $signed = $true; break }
+            if ($st.status -in @('Failed','Denied','Canceled','TimedOut')) {
+              throw "SignPath signing request ended with status: $($st.status)"
+            }
+          }
+          if (-not $signed) { throw "Timed out waiting for SignPath signing request $reqId" }
+
+          Invoke-WebRequest -Uri "$statusUrl/SignedArtifact" -Headers $headers -OutFile $signedZip -UseBasicParsing
+          Expand-Archive -Path $signedZip -DestinationPath $signedDir -Force
+          foreach ($t in $targets) {
+            $signedFile = Get-ChildItem -Path $signedDir -Filter $t.Name -Recurse | Select-Object -First 1
+            if (-not $signedFile) { throw "Signed artifact missing expected file: $($t.Name)" }
+            $sig = Get-AuthenticodeSignature -FilePath $signedFile.FullName
+            if ($sig.Status -ne 'Valid') {
+              throw "Authenticode signature invalid for $($t.Name): $($sig.Status) ($($sig.StatusMessage))"
+            }
+            Copy-Item $signedFile.FullName $t.Src -Force
+            Write-Host "Verified & replaced signed binary: $($t.Name) ($($sig.SignerCertificate.Subject))"
+          }
       - name: Package mass-backend-windows-x64.zip
         shell: pwsh
         run: |
@@ -71,9 +164,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $zipPath = Join-Path $outDir 'mass-backend-windows-x64.zip'
           Compress-Archive -Path "$pkg\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
-          if (Test-Path 'installer\windows\build_installer.ps1') {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File 'installer\windows\build_installer.ps1'
-            if ($LASTEXITCODE -ne 0) { throw "Failed to compile Mast-Operation-Mesh-Installer.exe" }
+          if (Test-Path 'installer\windows\Mast-Operation-Mesh-Installer.exe') {
             Copy-Item 'installer\windows\Mast-Operation-Mesh-Installer.exe' (Join-Path $outDir 'Mast-Operation-Mesh-Installer.exe') -Force
           }
       - uses: actions/upload-artifact@v4

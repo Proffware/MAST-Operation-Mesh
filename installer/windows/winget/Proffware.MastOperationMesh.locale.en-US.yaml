@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: Proffware.MastOperationMesh
+PackageVersion: 7.0.0-rc7
+PackageLocale: en-US
+Publisher: Proffware
+PublisherUrl: https://github.com/Proffware
+PublisherSupportUrl: https://github.com/Proffware/MAST-Operation-Mesh/issues
+PackageName: Mast Operation Mesh
+PackageUrl: https://github.com/Proffware/MAST-Operation-Mesh
+License: GNU AGPLv3
+LicenseUrl: https://github.com/Proffware/MAST-Operation-Mesh/blob/main/LICENSE
+ShortDescription: Free, open-source self-hosted RMM, remote desktop, Wake-on-LAN, and local AI orchestration platform.
+Description: >-
+  Mast Operation Mesh is a lightweight C++20 / SQLite WAL self-hosted remote monitoring
+  and management (RMM) platform with zero license keys, zero subscriptions, and zero
+  device limits. Includes live telemetry, MJPEG remote desktop, remote console, chunked
+  file manager, Wake-on-LAN, patch management, cloud backup, tickets, alerts, mTLS node
+  enrollment, unified configuration center, and optional offline local AI orchestration
+  (SI Mesh) with llama.cpp, Ollama, and LM Studio.
+Moniker: mast-operation-mesh
+Tags:
+  - rmm
+  - remote-desktop
+  - wake-on-lan
+  - homelab
+  - self-hosted
+  - monitoring
+  - mtls
+  - local-ai
+  - llama-cpp
+  - open-source
+ReleaseNotesUrl: https://github.com/Proffware/MAST-Operation-Mesh/releases/tag/EUS-7.0-rc7
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
