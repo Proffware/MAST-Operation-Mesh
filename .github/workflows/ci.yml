@@ -1,0 +1,133 @@
+name: Mast Operation Mesh CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  backend-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - name: Configure & build C++20 backend
+        run: |
+          cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build backend/build -j"$(nproc)"
+      - name: Run CTest unit suite
+        run: ctest --test-dir backend/build --output-on-failure
+      - name: Validate shell scripts syntax
+        run: |
+          for f in backend/*.bash backend/*.sh backend/scripts/*.sh; do
+            if [ -f "$f" ]; then bash -n "$f"; fi
+          done
+
+  backend-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Python E2E dependency (cryptography)
+        run: python -m pip install --upgrade cryptography
+      - name: Install C++ dependencies via vcpkg
+        shell: pwsh
+        run: |
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw "VCPKG_INSTALLATION_ROOT missing" }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows sqlite3:x64-windows nlohmann-json:x64-windows
+      - name: Configure & build C++20 backend (Release)
+        shell: pwsh
+        run: |
+          cmake -S backend -B backend/build -A x64 -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build backend/build --config Release --parallel
+      - name: Run CTest unit suite
+        run: ctest --test-dir backend/build -C Release --output-on-failure
+      - name: Run non-Ollama Python E2E & hardening suites
+        run: |
+          python -m unittest tests/e2e/test_security_regression.py tests/e2e/test_tier1_v4_features.py tests/e2e/test_tier1_v4_1_hardening.py tests/e2e/test_tier2_f9_android_settings.py tests/e2e/test_tier2_f10_android_ssa.py
+
+  backend-linux-sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - name: Build with -Werror and ASan/UBSan
+        run: |
+          cmake -S backend -B backend/build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMASS_WERROR=ON -DMASS_ENABLE_SANITIZERS=ON
+          cmake --build backend/build-asan -j"$(nproc)"
+      - name: Run CTest under ASan/UBSan
+        run: ctest --test-dir backend/build-asan --output-on-failure
+
+  static-analysis:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      security-events: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ cpp, java-kotlin ]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run cppcheck on common crypto & auth modules
+        if: matrix.language == 'cpp'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
+          cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 backend/src/common/crypto.cpp backend/src/common/auth.cpp backend/src/common/db.cpp
+      - name: Set up JDK 21 for Kotlin CodeQL
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Set up Gradle for Kotlin CodeQL
+        if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/setup-gradle@v6
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: manual
+          config-file: ./.github/codeql/codeql-config.yml
+      - name: Build C++ backend for CodeQL
+        if: matrix.language == 'cpp'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+          cmake -S backend -B "${RUNNER_TEMP}/build-codeql" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${RUNNER_TEMP}/build-codeql" -j"$(nproc)"
+      - name: Build Android Kotlin for CodeQL
+        if: matrix.language == 'java-kotlin'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false clean :app:compileDebugKotlin
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Run JVM unit tests & build APKs
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease

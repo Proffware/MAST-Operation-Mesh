@@ -1,0 +1,20 @@
+Mast Operation Mesh (formerly MASS Portal)
+Copyright (C) 2025-2026 Proffware / Mast Operation Mesh Contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+See the LICENSE file in the repository root for the full GNU AGPLv3 text.
+Mast Operation Mesh is free, open source, with no license key, no device limit, and offline device authentication only.
+
+Third-Party Components & Licenses:
+- OpenSSL 3.x (Apache License 2.0) — TLS 1.3, mTLS, ECDSA, Ed25519, PBKDF2, AES-GCM
+- SQLite3 (Public Domain) — Embedded WAL storage engine
+- nlohmann/json (MIT License) — JSON serialization
+- cpp-httplib (MIT License) — HTTP/HTTPS server and client
+- Mermaid 11.17.2 (MIT License, bundles DOMPurify 3.4.12) — Local vendored diagram renderer in WebUI
+- GoogleTest 1.14.0 (BSD-3-Clause) — C++ unit tests only (not shipped in binaries)
+- OkHttp / Jetpack Compose / Material3 / ML Kit / CameraX (Apache License 2.0) — Android companion app
+- JUnit 4.13.2 (EPL-1.0) — Android unit test classpath ONLY (testImplementation; never bundled in APK)

@@ -1,0 +1,6 @@
+name: "MASS Portal CodeQL Config"
+
+paths-ignore:
+  - "backend/build/**"
+  - "backend/build-*/**"
+  - "**/_deps/**"

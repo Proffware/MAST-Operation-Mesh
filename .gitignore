@@ -1,0 +1,33 @@
+# Secrets, private keys, certificates, tokens, and runtime databases
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+keystore.properties
+*webui_token.txt
+mass_secrets.key
+license.mass
+
+# Live runtime state, backups, and generated configs
+certs/
+backend/certs/
+backend/webui_live/
+backend/.eus_backups/
+backend/si_memory/
+backend/logs/
+mass_state.db*
+*.sqlite
+*.sqlite3
+.mass_win*_config.cmd
+.mass_linux*_config.sh
+*.log
+
+# Build outputs and release archives
+backend/build/
+backend/build_*/
+android/app/build/
+android/.gradle/
+*.zip

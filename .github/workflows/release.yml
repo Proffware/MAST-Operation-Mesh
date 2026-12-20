@@ -1,0 +1,354 @@
+name: Mast Operation Mesh Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - 'EUS-*'
+      - 'EUS_*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create or update (defaults to EUS-<major>.<minor> from backend/VERSION)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read VERSION
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Get-Content -Raw backend/VERSION).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid backend/VERSION: $v" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Install C++ dependencies via vcpkg
+        shell: pwsh
+        run: |
+          if (-not $env:VCPKG_INSTALLATION_ROOT) { throw "VCPKG_INSTALLATION_ROOT missing" }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows sqlite3:x64-windows nlohmann-json:x64-windows
+      - name: Configure & build C++20 backend (Release)
+        shell: pwsh
+        run: |
+          cmake -S backend -B backend/build -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build backend/build --config Release --parallel
+      - name: Run CTest unit suite
+        run: ctest --test-dir backend/build -C Release --output-on-failure
+      - name: Package mass-backend-windows-x64.zip
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg-win-x64'
+          $relOut = Join-Path $pkg 'build\Release'
+          New-Item -ItemType Directory -Force -Path $relOut | Out-Null
+          foreach ($f in @('mass_master.exe','mass_node.exe','mass-cli.exe','libssl-3-x64.dll','libcrypto-3-x64.dll','sqlite3.dll')) {
+            $src = Join-Path 'backend\build\Release' $f
+            if (-not (Test-Path $src)) { throw "Missing built file: $src" }
+            Copy-Item $src $relOut -Force
+          }
+          $vcpkgOssl = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed\x64-windows\tools\openssl\openssl.exe'
+          if (Test-Path $vcpkgOssl) {
+            Copy-Item $vcpkgOssl (Join-Path $relOut 'openssl.exe') -Force
+          }
+          foreach ($sf in @('VERSION','README.md','SECURITY.md','starter_guide.md','start_mass_v3.bat','setup_mass_node_v3.bat','install_mass_service_win.bat')) {
+            if (Test-Path "backend\$sf") { Copy-Item "backend\$sf" $pkg -Force }
+          }
+          if (Test-Path 'backend\webui') {
+            Copy-Item 'backend\webui' (Join-Path $pkg 'webui') -Recurse -Force
+            Copy-Item 'backend\webui' (Join-Path $relOut 'webui') -Recurse -Force
+          }
+          $eusReadme = "EUS_v${ver}_README.md"
+          if (Test-Path $eusReadme) { Copy-Item $eusReadme $pkg -Force }
+          $outDir = Join-Path $env:RUNNER_TEMP 'dist-win'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $zipPath = Join-Path $outDir 'mass-backend-windows-x64.zip'
+          Compress-Archive -Path "$pkg\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          if (Test-Path 'installer\windows\build_installer.ps1') {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'installer\windows\build_installer.ps1'
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile Mast-Operation-Mesh-Installer.exe" }
+            Copy-Item 'installer\windows\Mast-Operation-Mesh-Installer.exe' (Join-Path $outDir 'Mast-Operation-Mesh-Installer.exe') -Force
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64
+          path: ${{ runner.temp }}/dist-win/*
+          if-no-files-found: error
+
+  build-linux-x64:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - name: Install container prerequisites
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - uses: actions/checkout@v6
+      - name: Configure & build C++20 backend (x64)
+        run: |
+          cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build backend/build -j"$(nproc)"
+      - name: Run CTest unit suite
+        run: |
+          if ! ctest --test-dir backend/build --output-on-failure > "${RUNNER_TEMP}/ctest.log" 2>&1; then
+            cat "${RUNNER_TEMP}/ctest.log"
+            FAILED_LIST="$(grep -E '^\s*[0-9]+ - ' "${RUNNER_TEMP}/ctest.log" | tr '\n' '; ' || true)"
+            echo "::error::CTest failed on linux-x64: ${FAILED_LIST}"
+            exit 1
+          fi
+          tail -n 5 "${RUNNER_TEMP}/ctest.log"
+      - name: Package mass-backend-linux-x64.tar.gz
+        run: |
+          VER="$(tr -d ' \t\r\n' < backend/VERSION)"
+          PKG="${RUNNER_TEMP}/pkg-linux-x64"
+          mkdir -p "${PKG}/build" "${PKG}/scripts" "${RUNNER_TEMP}/dist-linux-x64"
+          for b in mass_master mass_node mass-cli; do
+            install -m 0755 "backend/build/${b}" "${PKG}/build/${b}"
+          done
+          for sf in VERSION README.md SECURITY.md starter_guide.md; do
+            [ -f "backend/${sf}" ] && cp "backend/${sf}" "${PKG}/"
+          done
+          for sc in start_mass_v3.bash setup_mass_node_v3.bash; do
+            install -m 0755 "backend/${sc}" "${PKG}/${sc}"
+          done
+          for ss in backend/scripts/*.sh; do
+            [ -f "${ss}" ] && install -m 0755 "${ss}" "${PKG}/scripts/$(basename "${ss}")"
+          done
+          if [ -d "backend/webui" ]; then
+            cp -R backend/webui "${PKG}/webui"
+            cp -R backend/webui "${PKG}/build/webui"
+          fi
+          [ -f "EUS_v${VER}_README.md" ] && cp "EUS_v${VER}_README.md" "${PKG}/"
+          tar -C "${PKG}" -czf "${RUNNER_TEMP}/dist-linux-x64/mass-backend-linux-x64.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-x64
+          path: ${{ runner.temp }}/dist-linux-x64/mass-backend-linux-x64.tar.gz
+          if-no-files-found: error
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    container:
+      image: debian:bookworm-slim
+    steps:
+      - name: Install container prerequisites
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - uses: actions/checkout@v6
+      - name: Configure & build C++20 backend (ARM64)
+        run: |
+          cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build backend/build -j"$(nproc)"
+      - name: Run CTest unit suite
+        run: ctest --test-dir backend/build --output-on-failure
+      - name: Package mass-backend-linux-arm64.tar.gz
+        run: |
+          VER="$(tr -d ' \t\r\n' < backend/VERSION)"
+          PKG="${RUNNER_TEMP}/pkg-linux-arm64"
+          mkdir -p "${PKG}/build" "${PKG}/scripts" "${RUNNER_TEMP}/dist-linux-arm64"
+          for b in mass_master mass_node mass-cli; do
+            install -m 0755 "backend/build/${b}" "${PKG}/build/${b}"
+          done
+          for sf in VERSION README.md SECURITY.md starter_guide.md; do
+            [ -f "backend/${sf}" ] && cp "backend/${sf}" "${PKG}/"
+          done
+          for sc in start_mass_v3.bash setup_mass_node_v3.bash; do
+            install -m 0755 "backend/${sc}" "${PKG}/${sc}"
+          done
+          for ss in backend/scripts/*.sh; do
+            [ -f "${ss}" ] && install -m 0755 "${ss}" "${PKG}/scripts/$(basename "${ss}")"
+          done
+          if [ -d "backend/webui" ]; then
+            cp -R backend/webui "${PKG}/webui"
+            cp -R backend/webui "${PKG}/build/webui"
+          fi
+          [ -f "EUS_v${VER}_README.md" ] && cp "EUS_v${VER}_README.md" "${PKG}/"
+          tar -C "${PKG}" -czf "${RUNNER_TEMP}/dist-linux-arm64/mass-backend-linux-arm64.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-arm64
+          path: ${{ runner.temp }}/dist-linux-arm64/mass-backend-linux-arm64.tar.gz
+          if-no-files-found: ignore
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build Android APK
+        env:
+          MASS_KEYSTORE_B64: ${{ secrets.MASS_KEYSTORE_B64 }}
+          MASS_KEYSTORE_PASSWORD: ${{ secrets.MASS_KEYSTORE_PASSWORD }}
+          MASS_KEY_ALIAS: ${{ secrets.MASS_KEY_ALIAS }}
+          MASS_KEY_PASSWORD: ${{ secrets.MASS_KEY_PASSWORD }}
+        run: |
+          VER="$(tr -d ' \t\r\n' < backend/VERSION)"
+          OUT="${RUNNER_TEMP}/dist-android"
+          mkdir -p "${OUT}"
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          if [ -n "${MASS_KEYSTORE_B64}" ]; then
+            umask 077
+            KS_FILE="${RUNNER_TEMP}/mass-release.keystore"
+            trap 'rm -f "${KS_FILE}"' EXIT
+            printf '%s' "${MASS_KEYSTORE_B64}" | base64 -d > "${KS_FILE}"
+            chmod 600 "${KS_FILE}"
+            export MASS_KEYSTORE_FILE="${KS_FILE}"
+            ./gradlew --no-daemon assembleRelease
+            rm -f "${KS_FILE}"
+            cp app/build/outputs/apk/release/app-release.apk "${OUT}/Mast-Operation-Mesh-v${VER}-release.apk"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "${OUT}/Mast-Operation-Mesh-v${VER}-debug.apk"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: ${{ runner.temp }}/dist-android/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    needs: [ build-windows-x64, build-linux-x64, build-linux-arm64, build-android ]
+    if: >-
+      always() &&
+      needs.build-windows-x64.result == 'success' &&
+      needs.build-linux-x64.result == 'success' &&
+      needs.build-android.result == 'success'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          merge-multiple: true
+      - name: Assemble release assets, SHA256SUMS.txt, and latest.json
+        id: prep
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          MASS_RELEASE_SIGNING_KEY_B64: ${{ secrets.MASS_RELEASE_SIGNING_KEY_B64 }}
+        run: |
+          VER="$(tr -d ' \t\r\n' < backend/VERSION)"
+          SHORT_VER="${VER%.*}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="EUS-${SHORT_VER}"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+          REL="${RUNNER_TEMP}/release-out"
+          mkdir -p "${REL}"
+          cp "${RUNNER_TEMP}/artifacts/"* "${REL}/"
+
+          if [ -f "eus/MASS_EUS_v${VER}.sh" ]; then
+            bash -n "eus/MASS_EUS_v${VER}.sh"
+            cp "eus/MASS_EUS_v${VER}.sh" "${REL}/MASS_EUS_v${VER}.sh"
+            cp "eus/MASS_EUS_v${VER}.sh" "${REL}/MASS_EUS.sh"
+          fi
+          if [ -f "eus/MASS_EUS_v${VER}.bat" ]; then
+            cp "eus/MASS_EUS_v${VER}.bat" "${REL}/MASS_EUS_v${VER}.bat"
+            cp "eus/MASS_EUS_v${VER}.bat" "${REL}/MASS_EUS.bat"
+          fi
+
+          (cd "${REL}" && sha256sum $(LC_ALL=C ls -1 | sort) > SHA256SUMS.txt)
+          if [ -n "${MASS_RELEASE_SIGNING_KEY_B64:-}" ]; then
+            umask 077
+            SIGN_KEY="${RUNNER_TEMP}/release-ed25519.pem"
+            trap 'rm -f "${SIGN_KEY}"' EXIT
+            printf '%s' "${MASS_RELEASE_SIGNING_KEY_B64}" | base64 -d > "${SIGN_KEY}"
+            chmod 600 "${SIGN_KEY}"
+            openssl pkeyutl -sign -inkey "${SIGN_KEY}" -rawin -in "${REL}/SHA256SUMS.txt" -out "${REL}/SHA256SUMS.txt.sig"
+            rm -f "${SIGN_KEY}"
+          fi
+
+          python3 - "${VER}" "${TAG}" "${REPO}" "${REL}" <<'PYEOF'
+          import datetime, hashlib, json, os, re, sys
+          ver, tag, repo, rel_dir = sys.argv[1:5]
+          assets = []
+          for name in sorted(os.listdir(rel_dir)):
+              if name in ("SHA256SUMS.txt", "latest.json"):
+                  continue
+              p = os.path.join(rel_dir, name)
+              if not os.path.isfile(p):
+                  continue
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              assets.append({
+                  "name": name,
+                  "size": os.path.getsize(p),
+                  "sha256": h.hexdigest(),
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+              })
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "repository": repo,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+              "checksums_url": f"https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt",
+          }
+          with open(os.path.join(rel_dir, "latest.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          table_lines = ["| File | Size | SHA-256 |", "| :--- | ---: | :--- |"]
+          for a in assets:
+              mb = f"{a['size'] / (1024 * 1024):.2f} MB" if a["size"] >= 1024 * 1024 else f"{a['size']} B"
+              table_lines.append(f"| `{a['name']}` | {mb} | `{a['sha256']}` |")
+          table_md = "\n".join(table_lines)
+
+          readme_path = f"EUS_v{ver}_README.md"
+          if os.path.isfile(readme_path):
+              body = open(readme_path, "r", encoding="utf-8").read().replace("\r\n", "\n").rstrip()
+              body = re.sub(r"\| (?:File|Dosya) \| SHA-256 \|[\s\S]*$", table_md, body)
+              if table_md not in body:
+                  body += "\n\n## Release Assets (SHA-256)\n\n" + table_md
+          else:
+              body = f"# Mast Operation Mesh v{ver} ({tag})\n\n## Release Assets (SHA-256)\n\n{table_md}"
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md"), "w", encoding="utf-8") as f:
+              f.write(body + "\n")
+          PYEOF
+          ls -lh "${REL}"
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.prep.outputs.tag }}
+          VER: ${{ steps.prep.outputs.version }}
+        run: |
+          REL="${RUNNER_TEMP}/release-out"
+          NOTES="${RUNNER_TEMP}/release_notes.md"
+          TITLE="Mast Operation Mesh v${VER} (${TAG})"
+          PRERELEASE_FLAG=""
+          case "${TAG}" in
+            *-rc*|*-RC*|*RC*) PRERELEASE_FLAG="--prerelease" ;;
+          esac
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${REL}"/* --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG}
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG}
+          else
+            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" ${PRERELEASE_FLAG} --target "${GITHUB_SHA}"
+          fi
