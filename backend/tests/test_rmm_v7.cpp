@@ -1953,3 +1953,42 @@ TEST(RmmV7Test, NodeMetaMaintenanceDocsAndTotpVault) {
     ASSERT_TRUE(store.delete_vault_item(vid));
     ASSERT_TRUE(store.delete_doc(doc_id));
 }
+
+TEST(RmmV7Test, SiMeshWebUiControlToolsRegistryAndParsing) {
+    using namespace mass::rmm;
+
+    // 1. Risk & RBAC classification for Master-local WebUI & RMM control tools
+    const auto sp_list = get_tool_spec("rmm.tickets_list");
+    EXPECT_EQ(sp_list.risk, ToolRisk::ReadOnly);
+    EXPECT_EQ(sp_list.min_role, RbacRole::ReadOnly);
+
+    const auto sp_create = get_tool_spec("rmm.ticket_create");
+    EXPECT_EQ(sp_create.risk, ToolRisk::Mutating);
+    EXPECT_EQ(sp_create.min_role, RbacRole::Technician);
+
+    const auto sp_maint = get_tool_spec("rmm.maintenance_set");
+    EXPECT_EQ(sp_maint.risk, ToolRisk::Mutating);
+    EXPECT_EQ(sp_maint.min_role, RbacRole::Technician);
+
+    const auto sp_set = get_tool_spec("rmm.settings_set");
+    EXPECT_EQ(sp_set.risk, ToolRisk::Mutating);
+    EXPECT_EQ(sp_set.min_role, RbacRole::Admin);
+
+    const auto sp_ui = get_tool_spec("webui.control");
+    EXPECT_EQ(sp_ui.risk, ToolRisk::ReadOnly);
+    EXPECT_EQ(sp_ui.min_role, RbacRole::ReadOnly);
+
+    // 2. Parsing & normalization (including natural aliases like create_ticket)
+    const std::string reply =
+        "<mass_action>{\"action\":\"create_ticket\",\"params\":{\"title\":\"Disk high\",\"priority\":\"high\"}}</mass_action>\n"
+        "<mass_action>{\"action\":\"rmm_maintenance_set\",\"target_node_id\":\"srv-01\",\"params\":{\"duration_minutes\":60}}</mass_action>\n"
+        "<mass_action>{\"action\":\"webui_control\",\"params\":{\"command\":\"navigate\",\"view\":\"rmm-tickets\"}}</mass_action>";
+    const auto parsed = mass::ssa::resolve_proposed_actions("bana ticket ac", reply, "srv-01", {});
+    ASSERT_EQ(parsed.size(), 3u);
+    EXPECT_EQ(parsed[0].action, "rmm.ticket_create");
+    EXPECT_EQ(parsed[0].params.value("title", std::string{}), "Disk high");
+    EXPECT_EQ(parsed[1].action, "rmm.maintenance_set");
+    EXPECT_EQ(parsed[1].params.value("duration_minutes", 0), 60);
+    EXPECT_EQ(parsed[2].action, "webui.control");
+    EXPECT_EQ(parsed[2].params.value("view", std::string{}), "rmm-tickets");
+}

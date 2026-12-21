@@ -3220,6 +3220,7 @@
       const elapsed = ((performance.now() - t0) / 1000).toFixed(1) + 's';
       const execList = r.ok ? (r.data.executed_actions || []) : [];
       startShutdownCountdownIfNeeded(execList);
+      if (window.__mastApplyAiActions) window.__mastApplyAiActions(execList);
       thread.messages.push({
         role: 'assistant',
         brain: `${model.compute_hostname || 'Master'} · ${cleanModelName(model)}`,
@@ -3524,6 +3525,7 @@
       if (approve && r.data.executed_action) {
         const execRec = r.data.executed_action;
         startShutdownCountdownIfNeeded([execRec]);
+        if (window.__mastApplyAiActions) window.__mastApplyAiActions([execRec]);
         state.mesh.threads.forEach(t => {
           (t.messages || []).forEach(m => {
             if ((m.pending_actions || []).some(p => p.action_id === actionId)) {
@@ -6163,6 +6165,37 @@
       await refreshParityContext();
       renderDeviceInspector();
     }
+    window.__mastOpenInspector = openDeviceInspector;
+    window.__mastRefreshParity = refreshParityContext;
+    window.__mastApplyAiActions = function(execList) {
+      let didRmm = false;
+      (execList || []).forEach(a => {
+        if (!a || !a.ok) return;
+        const act = String(a.action || '');
+        if (act === 'webui.control') {
+          let p = a.params || {};
+          try {
+            const parsed = JSON.parse(a.output || '{}');
+            if (parsed && parsed.params) p = Object.assign({}, p, parsed.params);
+          } catch (_) {}
+          const cmd = p.command || '';
+          if (cmd === 'navigate' && p.view && VIEW_TITLES[p.view]) switchView(p.view);
+          else if (cmd === 'inspect_device' && (p.target_node_id || a.target_node_id)) openDeviceInspector(p.target_node_id || a.target_node_id, p.tab || 'overview');
+          else if (cmd === 'set_theme' && (p.theme === 'dark' || p.theme === 'light')) {
+            document.documentElement.setAttribute('data-theme', p.theme);
+            localStorage.setItem('mast_theme', p.theme);
+          } else if (cmd === 'sync_all' && $('global-sync-btn')) $('global-sync-btn').click();
+          else if (cmd === 'open_add_node' && $('dash-add-node')) $('dash-add-node').click();
+        } else if (act.startsWith('rmm.')) {
+          didRmm = true;
+          if (act.includes('ticket') && typeof loadTicketsView === 'function') loadTicketsView();
+          if (act.includes('alert') && typeof loadRmmAlertsView === 'function') loadRmmAlertsView();
+          if (act.includes('doc') && window.__mastLoadDocsView) window.__mastLoadDocsView();
+          if (act.includes('settings') && typeof fetchSettings === 'function') fetchSettings();
+        }
+      });
+      if (didRmm) refreshParityContext();
+    };
 
     function closeDeviceInspector() {
       const bd = $('device-inspector-backdrop');

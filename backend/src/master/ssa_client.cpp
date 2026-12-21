@@ -693,7 +693,7 @@ bool is_explicit_no_tool_chat(const std::string &q_low) {
 }
 
 bool is_known_mass_action(const std::string &action) {
-  if (action == "shell.exec" || action == "power.control") return true;
+  if (action == "shell.exec" || action == "power.control" || action == "wol.wake") return true;
   return action.rfind("windows.", 0) == 0 || action.rfind("files.", 0) == 0 ||
          action.rfind("process.", 0) == 0 || action.rfind("clipboard.", 0) == 0 ||
          action.rfind("system.", 0) == 0 || action.rfind("network.", 0) == 0 ||
@@ -703,7 +703,8 @@ bool is_known_mass_action(const std::string &action) {
          action.rfind("monitoring.", 0) == 0 || action.rfind("patch.", 0) == 0 ||
          action.rfind("software.", 0) == 0 || action.rfind("security.", 0) == 0 ||
          action.rfind("backup.", 0) == 0 || action.rfind("compliance.", 0) == 0 ||
-         action.rfind("agent.", 0) == 0;
+         action.rfind("agent.", 0) == 0 || action.rfind("rmm.", 0) == 0 ||
+         action.rfind("webui.", 0) == 0;
 }
 
 std::string normalize_tool_name(std::string raw) {
@@ -792,7 +793,31 @@ std::string normalize_tool_name(std::string raw) {
       {"network_snmp_get", "network.snmp_get"},
       {"snmp_get", "network.snmp_get"},
       {"compliance_audit", "compliance.audit"},
-      {"agent_self_update", "agent.self_update"}};
+      {"agent_self_update", "agent.self_update"},
+      {"wol_wake", "wol.wake"},
+      {"rmm_tickets_list", "rmm.tickets_list"},
+      {"list_tickets", "rmm.tickets_list"},
+      {"rmm_ticket_create", "rmm.ticket_create"},
+      {"create_ticket", "rmm.ticket_create"},
+      {"open_ticket", "rmm.ticket_create"},
+      {"rmm_ticket_update", "rmm.ticket_update"},
+      {"rmm_alerts_list", "rmm.alerts_list"},
+      {"list_alerts", "rmm.alerts_list"},
+      {"rmm_alert_update", "rmm.alert_update"},
+      {"rmm_maintenance_set", "rmm.maintenance_set"},
+      {"rmm_node_meta_get", "rmm.node_meta_get"},
+      {"rmm_node_meta_save", "rmm.node_meta_save"},
+      {"rmm_docs_list", "rmm.docs_list"},
+      {"rmm_doc_save", "rmm.doc_save"},
+      {"rmm_backups_list", "rmm.backups_list"},
+      {"rmm_scripts_list", "rmm.scripts_list"},
+      {"rmm_script_save", "rmm.script_save"},
+      {"rmm_job_create", "rmm.job_create"},
+      {"rmm_tenants_summary", "rmm.tenants_summary"},
+      {"rmm_settings_get", "rmm.settings_get"},
+      {"rmm_settings_set", "rmm.settings_set"},
+      {"webui_control", "webui.control"},
+      {"navigate_webui", "webui.control"}};
   const std::string low = to_lower_ascii(raw);
   if (auto it = kMap.find(low); it != kMap.end()) {
     return it->second;
@@ -2509,6 +2534,124 @@ nlohmann::json build_ollama_tools_schema() {
       "compliance_audit",
       "Run automated KVKK, ISO 27001, and SOC 2 compliance audit on target node.",
       {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "rmm_tickets_list",
+      "List support tickets on Master WebUI (optional status/priority/node filters).",
+      {{"status", {{"type", "string"}, {"description", "all | open | in_progress | resolved | closed"}}},
+       {"priority", {{"type", "string"}, {"description", "all | low | medium | high | critical"}}},
+       {"node_id", {{"type", "string"}}}}));
+  tools.push_back(make_tool(
+      "rmm_ticket_create",
+      "Create a new support ticket in the WebUI Tickets board (e.g. when user asks 'bana ticket ac' or 'open a ticket').",
+      {{"title", {{"type", "string"}, {"description", "Short ticket title"}}},
+       {"description", {{"type", "string"}, {"description", "Detailed issue description"}}},
+       {"priority", {{"type", "string"}, {"enum", {"low", "medium", "high", "critical"}}}},
+       {"node_id", {{"type", "string"}, {"description", "Optional linked node_id"}}}},
+      {"title"}));
+  tools.push_back(make_tool(
+      "rmm_ticket_update",
+      "Update a ticket status/assignee and/or post a comment.",
+      {{"ticket_id", {{"type", "integer"}}},
+       {"status", {{"type", "string"}, {"enum", {"open", "in_progress", "resolved", "closed"}}}},
+       {"assignee", {{"type", "string"}}},
+       {"comment", {{"type", "string"}}},
+       {"internal_note", {{"type", "boolean"}}}},
+      {"ticket_id"}));
+  tools.push_back(make_tool(
+      "rmm_alerts_list",
+      "List active or historical alerts from Master WebUI.",
+      {{"status", {{"type", "string"}, {"description", "all | open | ack | resolved"}}}}));
+  tools.push_back(make_tool(
+      "rmm_alert_update",
+      "Acknowledge or resolve an RMM alert.",
+      {{"alert_id", {{"type", "integer"}}},
+       {"status", {{"type", "string"}, {"enum", {"ack", "resolved"}}}}},
+      {"alert_id", "status"}));
+  tools.push_back(make_tool(
+      "rmm_maintenance_set",
+      "Enable or clear maintenance mode for a node (duration_minutes=0 clears maintenance).",
+      {{"target_node_id", target_prop},
+       {"duration_minutes", {{"type", "integer"}}},
+       {"reason", {{"type", "string"}}}},
+      {"target_node_id", "duration_minutes"}));
+  tools.push_back(make_tool(
+      "rmm_node_meta_get",
+      "Read device notes, asset tag, serial number, warranty, and custom fields.",
+      {{"target_node_id", target_prop}}));
+  tools.push_back(make_tool(
+      "rmm_node_meta_save",
+      "Save device notes, asset tag, serial number, purchase/warranty dates, asset status, or custom fields.",
+      {{"target_node_id", target_prop},
+       {"notes", {{"type", "string"}}},
+       {"asset_tag", {{"type", "string"}}},
+       {"serial_number", {{"type", "string"}}},
+       {"asset_status", {{"type", "string"}, {"enum", {"active", "spare", "retired"}}}},
+       {"purchase_date", {{"type", "string"}}},
+       {"warranty_end", {{"type", "string"}}},
+       {"custom_fields", {{"type", "object"}}}},
+      {"target_node_id"}));
+  tools.push_back(make_tool(
+      "rmm_docs_list",
+      "List Documentation articles, templates, and checklists.",
+      {{"kind", {{"type", "string"}, {"description", "all | article | template | checklist"}}}}));
+  tools.push_back(make_tool(
+      "rmm_doc_save",
+      "Create or update a Documentation article, template, or checklist.",
+      {{"id", {{"type", "integer"}}},
+       {"kind", {{"type", "string"}, {"enum", {"article", "template", "checklist"}}}},
+       {"title", {{"type", "string"}}},
+       {"category", {{"type", "string"}}},
+       {"content_md", {{"type", "string"}}},
+       {"checklist", {{"type", "array"}, {"items", {{"type", "object"}}}}}},
+      {"title"}));
+  tools.push_back(make_tool(
+      "rmm_backups_list",
+      "List cloud backup targets, jobs, and recent snapshot runs.",
+      nlohmann::json::object()));
+  tools.push_back(make_tool(
+      "rmm_scripts_list",
+      "List reusable scripts and scheduled automation jobs.",
+      nlohmann::json::object()));
+  tools.push_back(make_tool(
+      "rmm_script_save",
+      "Save a new script into the Script Library.",
+      {{"name", {{"type", "string"}}},
+       {"language", {{"type", "string"}, {"enum", {"powershell", "bash", "cmd"}}}},
+       {"content", {{"type", "string"}}},
+       {"risk", {{"type", "string"}, {"enum", {"read_only", "mutating", "destructive"}}}},
+       {"description", {{"type", "string"}}}},
+      {"name", "content"}));
+  tools.push_back(make_tool(
+      "rmm_job_create",
+      "Create a recurring scheduled automation job.",
+      {{"name", {{"type", "string"}}},
+       {"action", {{"type", "string"}}},
+       {"interval_minutes", {{"type", "integer"}}},
+       {"target_node_id", target_prop}},
+      {"name", "action", "interval_minutes"}));
+  tools.push_back(make_tool(
+      "rmm_tenants_summary",
+      "Get organizations, clients, sites, groups, and fleet inventory summary counts.",
+      nlohmann::json::object()));
+  tools.push_back(make_tool(
+      "rmm_settings_get",
+      "Read masked Unified Configuration Center settings (optional category filter).",
+      {{"category", {{"type", "string"}}}}));
+  tools.push_back(make_tool(
+      "rmm_settings_set",
+      "Update a non-secret Unified Configuration Center setting (Admin only).",
+      {{"key", {{"type", "string"}}},
+       {"value", {{"description", "New setting value"}}}},
+      {"key", "value"}));
+  tools.push_back(make_tool(
+      "webui_control",
+      "Control the operator WebUI live: navigate to a view, open Device Inspector, change theme, sync all, or open Add Node modal.",
+      {{"command", {{"type", "string"}, {"enum", {"navigate", "inspect_device", "set_theme", "sync_all", "open_add_node"}}}},
+       {"view", {{"type", "string"}, {"description", "dashboard|desktop|console|files|system|mesh|approvals|rmm-tenants|rmm-alerts|rmm-patches|rmm-backups|rmm-tickets|rmm-auto|rmm-docs|rmm-reports|rmm-compliance|settings"}}},
+       {"target_node_id", target_prop},
+       {"tab", {{"type", "string"}, {"description", "Inspector tab: overview|details|patching|software|asset|backup|tickets|activity"}}},
+       {"theme", {{"type", "string"}, {"enum", {"dark", "light"}}}}},
+      {"command"}));
 
   return tools;
 }
@@ -2534,9 +2677,10 @@ SsaQueryResponse stream_local_model(
       "You are MASS System Intelligence (SI), an autonomous PC & server operations assistant "
       "controlling connected nodes.\n"
       "RULES:\n"
-      "1. You have 38 REAL tools across files, system, network, processes, windows, desktop, clipboard, power, and shell.\n"
+      "1. You have 56+ REAL tools across files, system, network, processes, windows, desktop, clipboard, power, shell, RMM management, and live WebUI control.\n"
       "2. ALWAYS use exact `node_id`, `platform`, `home_dir`, and `desktop_dir` from the Live node telemetry JSON below (never invent placeholders like node-01 or C:\\Users\\User).\n"
       "3. PREFER rich native tools over raw shell commands whenever applicable:\n"
+      "   - WebUI & RMM control: `rmm_ticket_create` (when user asks to open/create a ticket, e.g. 'bana ticket ac'), `rmm_tickets_list`, `rmm_ticket_update`, `rmm_alerts_list`, `rmm_alert_update`, `rmm_maintenance_set`, `rmm_node_meta_get/save`, `rmm_docs_list`, `rmm_doc_save`, `rmm_backups_list`, `rmm_scripts_list`, `rmm_script_save`, `rmm_job_create`, `rmm_tenants_summary`, `rmm_settings_get/set`, `webui_control` (navigate views, inspect device, switch theme, sync).\n"
       "   - File ops: `files_search` (filename/content grep), `files_list` (pattern/sort_by), `files_read` (line ranges), `files_tail` (logs), `files_edit` (in-place find/replace), `files_write`, `files_stat`, `files_hash`, `files_roots`.\n"
       "   - Diagnostics: `system_info`, `system_top`, `system_services`, `system_env`, `network_status`, `network_connections` (open ports & PIDs), `network_ping`, `network_http_check`.\n"
       "   - Desktop & apps: `process_list` (`sort_by:'ram'`), `process_launch`, `process_kill`, `windows_list`, `windows_sort`, `windows_move_resize` (`snap`), `windows_focus/minimize/maximize/restore/close`, `desktop_monitors`, `desktop_input`, `system_open_url`, `clipboard_get/set`, `power_control`.\n"
@@ -2775,9 +2919,9 @@ SsaQueryResponse stream_local_model_at(
       "You are MASS System Intelligence (SI), an autonomous distributed PC & server operations agent "
       "orchestrating connected nodes across the MASS AGI Mesh.\n"
       "RULES:\n"
-      "1. You have 38 REAL tools across files, system, network, processes, windows, desktop, clipboard, power, and shell.\n"
+      "1. You have 56+ REAL tools across files, system, network, processes, windows, desktop, clipboard, power, shell, RMM management, and live WebUI control.\n"
       "2. ALWAYS use exact `node_id`, `platform`, `home_dir`, and `desktop_dir` from the Live node telemetry JSON below.\n"
-      "3. PREFER rich native tools (`files_search`, `files_list`, `files_read`, `files_edit`, `files_write`, `system_info`, `process_list`, `network_connections`, `windows_list`) over raw shell commands when applicable.\n"
+      "3. PREFER rich native tools (`rmm_ticket_create`, `rmm_tickets_list`, `rmm_alerts_list`, `rmm_maintenance_set`, `rmm_doc_save`, `rmm_node_meta_save`, `rmm_settings_get`, `webui_control`, `files_search`, `files_list`, `files_read`, `files_edit`, `files_write`, `system_info`, `process_list`, `network_connections`, `windows_list`) over raw shell commands when applicable.\n"
       "4. NEVER claim you executed a command or changed state without actually invoking the tool.\n"
       "5. If `[Tool Observation]` results are provided from an earlier step, inspect them carefully: invoke another tool only if strictly required; otherwise give a concise accurate answer.\n"
       "6. If native tool calling is unavailable, emit `<mass_action>{\"target_node_id\":\"<actual node_id>\",\"action\":\"<tool.name>\",\"params\":{...},\"description\":\"...\"}</mass_action>`.\n"

@@ -1535,6 +1535,13 @@ int MasterServer::run() {
         MasterActionGate(const MasterActionGate&) = delete;
         MasterActionGate& operator=(const MasterActionGate&) = delete;
 
+        void set_settings_handlers(
+            std::function<nlohmann::json()> get_fn,
+            std::function<std::pair<int, nlohmann::json>(const nlohmann::json&)> patch_fn) {
+            get_settings_fn_ = std::move(get_fn);
+            patch_settings_fn_ = std::move(patch_fn);
+        }
+
         // Evaluates enforce_policy, queues approval if PendingApproval, audits Denied/Pending/Allowed.
         // Used by non-/node/action mutating transports (console /node/exec, desktop input, file upload/transfer).
         GatedActionOutcome authorize_or_queue(const GatedActionRequest& req) {
@@ -1710,6 +1717,229 @@ int MasterServer::run() {
                 return rec;
             }
 
+            // Master-local WebUI & RMM control tools (never require target node to be online)
+            if (prop.action.rfind("rmm.", 0) == 0 || prop.action == "webui.control") {
+                const auto now_ep = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                auto finish_ok = [&](const std::string& sum, const nlohmann::json& out_j) {
+                    rec.ok = true;
+                    rec.exit_code = 0;
+                    rec.summary = sum;
+                    rec.output = out_j.dump(2);
+                    db_.append_audit_log("si_mesh", "rmm_tool:" + prop.action, rec.target_node_id, "ok");
+                    return rec;
+                };
+                auto finish_err = [&](int code, const std::string& msg) {
+                    rec.ok = false;
+                    rec.exit_code = code;
+                    rec.summary = msg;
+                    rec.error = msg;
+                    db_.append_audit_log("si_mesh", "rmm_tool:" + prop.action, rec.target_node_id, "failed");
+                    return rec;
+                };
+
+                if (prop.action == "rmm.tickets_list") {
+                    const std::string st_f = rec.params.value("status", "all");
+                    const std::string pr_f = rec.params.value("priority", "all");
+                    const std::string nd_f = rec.params.value("node_id", "");
+                    nlohmann::json out = nlohmann::json::array();
+                    for (const auto& t : rmm_store_.list_tickets(0, 100)) {
+                        if (st_f != "all" && !st_f.empty() && t.value("status", "") != st_f) continue;
+                        if (pr_f != "all" && !pr_f.empty() && t.value("priority", "") != pr_f) continue;
+                        if (!nd_f.empty() && t.value("node_id", "") != nd_f) continue;
+                        out.push_back(t);
+                    }
+                    return finish_ok("Listed " + std::to_string(out.size()) + " ticket(s)", {{"tickets", out}});
+                }
+                if (prop.action == "rmm.ticket_create") {
+                    const std::string title = rec.params.value("title", "");
+                    if (title.empty()) return finish_err(400, "title is required");
+                    const std::string desc = rec.params.value("description", "");
+                    const std::string prio = rec.params.value("priority", "medium");
+                    const std::string nid = rec.params.value("node_id", rec.target_node_id);
+                    const auto tid = rmm_store_.create_ticket(1, nid, title, desc, prio, "si_mesh");
+                    if (tid <= 0) return finish_err(500, "Failed to create ticket");
+                    rmm_store_.record_event("ticket.created", "info", nid, 1, "SI Mesh opened ticket #" + std::to_string(tid) + ": " + title);
+                    return finish_ok("Created ticket #" + std::to_string(tid) + ": " + title, {{"id", tid}, {"title", title}, {"priority", prio}, {"node_id", nid}});
+                }
+                if (prop.action == "rmm.ticket_update") {
+                    const auto tid = rec.params.value("ticket_id", static_cast<std::int64_t>(0));
+                    if (tid <= 0) return finish_err(400, "ticket_id is required");
+                    if (rec.params.contains("status") || rec.params.contains("assignee")) {
+                        rmm_store_.update_ticket_status(tid, rec.params.value("status", "open"), rec.params.value("assignee", ""), 0);
+                    }
+                    if (rec.params.contains("comment") && rec.params["comment"].is_string() && !rec.params["comment"].get<std::string>().empty()) {
+                        rmm_store_.add_ticket_comment(tid, "si_mesh", "assistant", rec.params["comment"].get<std::string>(), rec.params.value("internal_note", false), 0);
+                    }
+                    return finish_ok("Updated ticket #" + std::to_string(tid), {{"ticket_id", tid}, {"updated", true}});
+                }
+                if (prop.action == "rmm.alerts_list") {
+                    const std::string st_f = rec.params.value("status", "open");
+                    const auto alerts = rmm_store_.list_alerts(st_f == "all" ? "" : st_f, 0, 100);
+                    return finish_ok("Listed " + std::to_string(alerts.size()) + " alert(s)", {{"alerts", alerts}});
+                }
+                if (prop.action == "rmm.alert_update") {
+                    const auto aid = rec.params.value("alert_id", static_cast<std::int64_t>(0));
+                    const std::string st = rec.params.value("status", "ack");
+                    if (aid <= 0) return finish_err(400, "alert_id is required");
+                    const bool ok = rmm_store_.update_alert_status(aid, st, "si_mesh", 0);
+                    return ok ? finish_ok("Alert #" + std::to_string(aid) + " marked " + st, {{"alert_id", aid}, {"status", st}})
+                              : finish_err(404, "Alert not found");
+                }
+                if (prop.action == "rmm.maintenance_set") {
+                    const std::string nid = rec.params.value("node_id", rec.target_node_id);
+                    if (nid.empty()) return finish_err(400, "target_node_id is required");
+                    const int dur = rec.params.value("duration_minutes", 0);
+                    const std::int64_t until_ep = (dur > 0) ? (now_ep + static_cast<std::int64_t>(dur) * 60) : 0;
+                    const std::string reason = rec.params.value("reason", "Set by SI Mesh");
+                    const bool ok = rmm_store_.set_node_maintenance(nid, until_ep, reason);
+                    if (!ok) return finish_err(500, "Failed to update maintenance mode");
+                    rmm_store_.record_event((until_ep > 0) ? "maintenance.started" : "maintenance.ended", "info", nid, 1,
+                        (until_ep > 0) ? ("Maintenance enabled on " + nid + " for " + std::to_string(dur) + "m") : ("Maintenance cleared on " + nid));
+                    return finish_ok((until_ep > 0) ? ("Maintenance enabled (" + std::to_string(dur) + "m) on " + nid) : ("Maintenance cleared on " + nid),
+                        rmm_store_.get_node_meta(nid, now_ep));
+                }
+                if (prop.action == "rmm.node_meta_get") {
+                    const std::string nid = rec.params.value("node_id", rec.target_node_id);
+                    return nid.empty()
+                        ? finish_ok("Loaded all device metadata", {{"meta", rmm_store_.list_node_meta(now_ep)}})
+                        : finish_ok("Loaded metadata for " + nid, {{"meta", rmm_store_.get_node_meta(nid, now_ep)}});
+                }
+                if (prop.action == "rmm.node_meta_save") {
+                    const std::string nid = rec.params.value("node_id", rec.target_node_id);
+                    if (nid.empty()) return finish_err(400, "target_node_id is required");
+                    const bool ok = rmm_store_.upsert_node_meta(nid, rec.params);
+                    return ok ? finish_ok("Saved metadata for " + nid, rmm_store_.get_node_meta(nid, now_ep))
+                              : finish_err(500, "Failed to save metadata");
+                }
+                if (prop.action == "rmm.docs_list") {
+                    const std::string kf = rec.params.value("kind", "all");
+                    nlohmann::json out = nlohmann::json::array();
+                    for (const auto& d : rmm_store_.list_docs(-1)) {
+                        if (kf != "all" && !kf.empty() && d.value("kind", "") != kf) continue;
+                        out.push_back(d);
+                    }
+                    return finish_ok("Listed " + std::to_string(out.size()) + " document(s)", {{"docs", out}});
+                }
+                if (prop.action == "rmm.doc_save") {
+                    const std::string title = rec.params.value("title", "");
+                    if (title.empty()) return finish_err(400, "title is required");
+                    std::string chk_json = "[]";
+                    if (rec.params.contains("checklist")) {
+                        if (rec.params["checklist"].is_array()) chk_json = rec.params["checklist"].dump();
+                        else if (rec.params["checklist"].is_string()) chk_json = rec.params["checklist"].get<std::string>();
+                    }
+                    const auto did = rmm_store_.upsert_doc(
+                        rec.params.value("id", static_cast<std::int64_t>(0)),
+                        rec.params.value("org_id", static_cast<std::int64_t>(1)),
+                        rec.params.value("kind", "article"),
+                        title,
+                        rec.params.value("category", "General"),
+                        rec.params.value("content_md", ""),
+                        chk_json,
+                        "si_mesh");
+                    return did > 0 ? finish_ok("Saved document #" + std::to_string(did) + ": " + title, {{"id", did}, {"title", title}})
+                                   : finish_err(500, "Failed to save document");
+                }
+                if (prop.action == "rmm.backups_list") {
+                    return finish_ok("Listed cloud backup state", {
+                        {"targets", rmm_store_.list_backup_targets(0)},
+                        {"jobs", rmm_store_.list_backup_jobs(0)},
+                        {"runs", rmm_store_.list_backup_runs(0, 50)}
+                    });
+                }
+                if (prop.action == "rmm.scripts_list") {
+                    return finish_ok("Listed scripts and scheduled jobs", {
+                        {"scripts", rmm_store_.list_scripts()},
+                        {"jobs", rmm_store_.list_jobs()}
+                    });
+                }
+                if (prop.action == "rmm.script_save") {
+                    const std::string name = rec.params.value("name", "");
+                    const std::string content = rec.params.value("content", "");
+                    if (name.empty() || content.empty()) return finish_err(400, "name and content are required");
+                    const auto sid = rmm_store_.create_script(
+                        name, rec.params.value("language", "powershell"), content,
+                        rec.params.value("risk", "mutating"), rec.params.value("description", ""));
+                    return sid > 0 ? finish_ok("Saved script #" + std::to_string(sid) + ": " + name, {{"id", sid}, {"name", name}})
+                                   : finish_err(500, "Failed to save script (name may already exist)");
+                }
+                if (prop.action == "rmm.job_create") {
+                    storage::ScheduledJobRecord job;
+                    job.name = rec.params.value("name", "");
+                    job.action = rec.params.value("action", "");
+                    job.interval_minutes = std::max(1, rec.params.value("interval_minutes", 60));
+                    const std::string nid = rec.params.value("node_id", rec.target_node_id);
+                    job.target_type = nid.empty() ? "all" : "node";
+                    job.target_id = nid;
+                    job.enabled = true;
+                    job.next_run_epoch = now_ep + static_cast<std::int64_t>(job.interval_minutes) * 60;
+                    if (job.name.empty() || job.action.empty()) return finish_err(400, "name and action are required");
+                    const auto jid = rmm_store_.create_job(job);
+                    return jid > 0 ? finish_ok("Scheduled job #" + std::to_string(jid) + ": " + job.name, {{"id", jid}, {"name", job.name}})
+                                   : finish_err(500, "Failed to create scheduled job");
+                }
+                if (prop.action == "rmm.tenants_summary") {
+                    const auto inv = rmm_store_.get_fleet_inventory_summary();
+                    return finish_ok("Loaded tenants & inventory summary", {
+                        {"tenants", rmm_store_.get_tenant_tree()},
+                        {"software_count", inv.value("software_items", nlohmann::json::array()).size()},
+                        {"av_scanned_nodes", inv.value("av_posture", nlohmann::json::array()).size()},
+                        {"hardware_scanned_nodes", inv.value("hardware_nodes", nlohmann::json::array()).size()},
+                        {"patch_scanned_nodes", inv.value("patch_nodes", nlohmann::json::array()).size()}
+                    });
+                }
+                if (prop.action == "rmm.settings_get") {
+                    if (!get_settings_fn_) return finish_err(503, "Settings handler unavailable");
+                    auto s = get_settings_fn_();
+                    const std::string cat = rec.params.value("category", "");
+                    if (!cat.empty() && s.contains("schema") && s["schema"].is_array()) {
+                        nlohmann::json f_schema = nlohmann::json::array();
+                        nlohmann::json f_vals = nlohmann::json::object();
+                        for (const auto& def : s["schema"]) {
+                            if (def.value("category", "") == cat) {
+                                f_schema.push_back(def);
+                                const std::string k = def.value("key", "");
+                                if (s.contains("values") && s["values"].contains(k)) f_vals[k] = s["values"][k];
+                            }
+                        }
+                        s["schema"] = std::move(f_schema);
+                        s["values"] = std::move(f_vals);
+                    }
+                    return finish_ok("Read Unified Configuration Center settings", s);
+                }
+                if (prop.action == "rmm.settings_set") {
+                    if (!patch_settings_fn_) return finish_err(503, "Settings handler unavailable");
+                    const std::string key = rec.params.value("key", "");
+                    const auto* def = config::find_setting_def(key);
+                    if (!def) return finish_err(400, "Unknown setting key: " + key);
+                    if (def->is_secret) return finish_err(403, "Secret settings cannot be modified by SI Mesh");
+                    if (!rec.params.contains("value")) return finish_err(400, "value is required");
+                    const auto [sc, resp] = patch_settings_fn_({{"values", {{key, rec.params["value"]}}}});
+                    return (sc >= 200 && sc < 300)
+                        ? finish_ok("Updated setting " + key, resp)
+                        : finish_err(sc, resp.value("error", "Setting update rejected"));
+                }
+                if (prop.action == "webui.control") {
+                    static const std::unordered_set<std::string> kViews = {
+                        "dashboard", "desktop", "console", "files", "system", "mesh", "approvals",
+                        "rmm-tenants", "rmm-alerts", "rmm-patches", "rmm-backups", "rmm-tickets",
+                        "rmm-auto", "rmm-docs", "rmm-reports", "rmm-compliance", "settings"
+                    };
+                    const std::string cmd = rec.params.value("command", "");
+                    if (cmd == "navigate") {
+                        const std::string v = rec.params.value("view", "dashboard");
+                        if (kViews.count(v) == 0) return finish_err(400, "Unknown WebUI view: " + v);
+                    }
+                    nlohmann::json payload = rec.params;
+                    if (!payload.contains("target_node_id") && !rec.target_node_id.empty()) {
+                        payload["target_node_id"] = rec.target_node_id;
+                    }
+                    return finish_ok("WebUI control: " + cmd, {{"webui_command", cmd}, {"params", payload}});
+                }
+                return finish_err(404, "Unsupported Master-local action: " + prop.action);
+            }
+
             auto resolved = resolve_fn_(prop.target_node_id, fallback_node_id);
             if (!resolved) {
                 rec.ok = false;
@@ -1788,6 +2018,8 @@ int MasterServer::run() {
         ResolveFn resolve_fn_;
         SignerFn signer_fn_;
         SyncSignerFn sync_signer_fn_;
+        std::function<nlohmann::json()> get_settings_fn_;
+        std::function<std::pair<int, nlohmann::json>(const nlohmann::json&)> patch_settings_fn_;
     };
 
     MasterActionGate action_gate(
@@ -5831,6 +6063,7 @@ int MasterServer::run() {
             resp["restart_keys"] = pres.restart_keys;
             return {200, std::move(resp)};
         };
+        action_gate.set_settings_handlers(wcb.get_settings, wcb.patch_settings);
         wcb.reset_settings = [this, cfg_store, apply_hot_reload_from_store, build_webui_settings](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
             const std::string key = body.value("key", "");
             const std::string cat = body.value("category", "");

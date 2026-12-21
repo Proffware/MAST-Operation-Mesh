@@ -247,7 +247,27 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"power.control",             ToolRisk::Destructive, true,  30, RbacRole::Technician, "power",    "Shutdown, restart, sleep, lock, or cancel power state"},
         {"patch.reboot_schedule",     ToolRisk::Destructive, true,  30, RbacRole::Technician, "patching", "Schedule controlled host reboot"},
         {"software.uninstall",        ToolRisk::Destructive, false, 300, RbacRole::Admin,     "software", "Uninstall package via winget/choco/apt"},
-        {"wol.wake",                  ToolRisk::Mutating,    true,  15, RbacRole::Technician, "power",    "Send Wake-on-LAN magic packet"}
+        {"wol.wake",                  ToolRisk::Mutating,    true,  15, RbacRole::Technician, "power",    "Send Wake-on-LAN magic packet"},
+
+        // Master-local WebUI & RMM Management tools (AI can manage tickets, alerts, docs, maintenance, settings & UI)
+        {"rmm.tickets_list",          ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "tickets",     "List RMM support tickets"},
+        {"rmm.ticket_create",         ToolRisk::Mutating,    true,  20, RbacRole::Technician, "tickets",     "Create a new RMM support ticket"},
+        {"rmm.ticket_update",         ToolRisk::Mutating,    true,  20, RbacRole::Technician, "tickets",     "Update ticket status, assignee, or add comment"},
+        {"rmm.alerts_list",           ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "alerts",      "List active or historical RMM alerts"},
+        {"rmm.alert_update",          ToolRisk::Mutating,    true,  20, RbacRole::Technician, "alerts",      "Acknowledge or resolve an RMM alert"},
+        {"rmm.maintenance_set",       ToolRisk::Mutating,    true,  20, RbacRole::Technician, "maintenance", "Enable or clear maintenance window for a node"},
+        {"rmm.node_meta_get",         ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "inventory",   "Read device notes, asset tag, serial, and custom fields"},
+        {"rmm.node_meta_save",        ToolRisk::Mutating,    true,  20, RbacRole::Technician, "inventory",   "Update device notes, asset metadata, or custom fields"},
+        {"rmm.docs_list",             ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "docs",        "List documentation articles, templates, and checklists"},
+        {"rmm.doc_save",              ToolRisk::Mutating,    true,  20, RbacRole::Technician, "docs",        "Create or update documentation article or checklist"},
+        {"rmm.backups_list",          ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "backup",      "List cloud backup targets, jobs, and snapshot runs"},
+        {"rmm.scripts_list",          ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "automation",  "List script library and scheduled jobs"},
+        {"rmm.script_save",           ToolRisk::Mutating,    true,  20, RbacRole::Technician, "automation",  "Create a reusable script in the Script Library"},
+        {"rmm.job_create",            ToolRisk::Mutating,    true,  20, RbacRole::Technician, "automation",  "Schedule a recurring automation job"},
+        {"rmm.tenants_summary",       ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "tenants",     "Summarize organizations, clients, sites, groups, and inventory counts"},
+        {"rmm.settings_get",          ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "settings",    "Read masked Unified Configuration Center settings"},
+        {"rmm.settings_set",          ToolRisk::Mutating,    true,  20, RbacRole::Admin,      "settings",    "Update a non-secret Unified Configuration Center setting"},
+        {"webui.control",             ToolRisk::ReadOnly,    true,  10, RbacRole::ReadOnly,   "webui",       "Navigate WebUI, open device inspector, switch theme, sync, or open Add Node modal"}
     };
     return kSpecs;
 }
