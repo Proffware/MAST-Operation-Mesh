@@ -151,7 +151,7 @@ jobs:
           if (Test-Path $vcpkgOssl) {
             Copy-Item $vcpkgOssl (Join-Path $relOut 'openssl.exe') -Force
           }
-          foreach ($sf in @('VERSION','README.md','SECURITY.md','starter_guide.md','start_mass_v3.bat','setup_mass_node_v3.bat','install_mass_service_win.bat')) {
+          foreach ($sf in @('VERSION','README.md','SECURITY.md','starter_guide.md','start_mass_v3.bat','setup_mass_node_v3.bat','install_mass_service_win.bat','mast_keepalive.ps1','mast_keepalive.vbs')) {
             if (Test-Path "backend\$sf") { Copy-Item "backend\$sf" $pkg -Force }
           }
           if (Test-Path 'backend\webui') {

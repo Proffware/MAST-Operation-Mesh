@@ -10,7 +10,7 @@ REM ============================================================================
 
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
-set "MASS_VER=5.3.0"
+set "MASS_VER=7.0.0"
 if exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\VERSION"
 if exist "%SCRIPT_DIR%\mass-backend\VERSION" if not exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\mass-backend\VERSION"
 
@@ -29,17 +29,25 @@ if /I "%~1"=="--auto"    (set "AUTO_MODE=1" & shift & goto parse_args)
 if /I "%~1"=="--rebuild" (set "FORCE_REBUILD=1" & shift & goto parse_args)
 if /I "%~1"=="--stop"    (set "ACTION_MODE=stop" & set "AUTO_MODE=1" & shift & goto parse_args)
 if /I "%~1"=="--status"  (set "ACTION_MODE=status" & set "AUTO_MODE=1" & shift & goto parse_args)
+if /I "%~1"=="--ensure"  (set "ACTION_MODE=ensure" & set "AUTO_MODE=1" & shift & goto parse_args)
 shift
 goto parse_args
 
 :args_done
 if /I "%ACTION_MODE%"=="stop" (
+    echo stopped > "%SCRIPT_DIR%\.mast_user_stopped"
     sc query mass-node >nul 2>&1 && net stop mass-node >nul 2>&1
     sc query mass-master >nul 2>&1 && net stop mass-master >nul 2>&1
     taskkill /F /IM mass_node.exe >nul 2>&1
     taskkill /F /IM mass_master.exe >nul 2>&1
     taskkill /F /IM cloudflared.exe >nul 2>&1
-    echo   [OK] MASS surecleri durduruldu.
+    echo   [OK] MASS surecleri durduruldu ^(watchdog beklemede^).
+    goto finish
+)
+if /I "%ACTION_MODE%"=="ensure" (
+    if exist "%SCRIPT_DIR%\mast_keepalive.ps1" (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%\mast_keepalive.ps1" -BackendDir "%SCRIPT_DIR%" -Once
+    )
     goto finish
 )
 if /I "%ACTION_MODE%"=="status" (
@@ -77,6 +85,22 @@ if "%PROJECT_DIR%"=="" (
 if exist "%PROJECT_DIR%\VERSION" set /p MASS_VER=<"%PROJECT_DIR%\VERSION"
 
 pushd "%PROJECT_DIR%" >nul
+
+if "%AUTO_MODE%"=="1" (
+    if exist ".mast_user_stopped" del /F /Q ".mast_user_stopped" >nul 2>&1
+    if exist "certs\ca.crt" if exist "certs\master.crt" if exist "certs\node.crt" if exist "mast_keepalive.vbs" (
+        if exist "build\Release\mass_master.exe" (
+            start "" wscript.exe //B //NoLogo "%PROJECT_DIR%\mast_keepalive.vbs"
+            popd >nul
+            goto finish
+        )
+        if exist "build\mass_master.exe" (
+            start "" wscript.exe //B //NoLogo "%PROJECT_DIR%\mast_keepalive.vbs"
+            popd >nul
+            goto finish
+        )
+    )
+)
 
 if exist ".mass_win_config.cmd" call ".mass_win_config.cmd"
 
@@ -227,10 +251,10 @@ goto finish
 set "LAN_IP=127.0.0.1"
 for /f "tokens=1" %%I in ('powershell -NoProfile -Command "$gwIp = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { $_ -notlike '127.*' -and $_ -notlike '169.254.*' -and $_ -notlike '192.168.56.*' } | Select-Object -First 1); if (-not $gwIp) { $gwIp = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '192.168.56.*' } | Select-Object -First 1 -ExpandProperty IPAddress) }; if ($gwIp) { Write-Output $gwIp } else { Write-Output '127.0.0.1' }" 2^>nul') do set "LAN_IP=%%I"
 
-netsh advfirewall firewall add rule name="MASS Portal 6277" dir=in action=allow protocol=TCP localport=6277 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MASS Discovery UDP 6277" dir=in action=allow protocol=UDP localport=6277 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MASS Master mTLS 8444" dir=in action=allow protocol=TCP localport=8444 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MASS Node mTLS 8445" dir=in action=allow protocol=TCP localport=8445 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Operation Mesh 6277" dir=in action=allow protocol=TCP localport=6277 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Discovery UDP 6277" dir=in action=allow protocol=UDP localport=6277 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Master mTLS 8444" dir=in action=allow protocol=TCP localport=8444 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Node mTLS 8445" dir=in action=allow protocol=TCP localport=8445 profile=any >nul 2>&1
 
 set "OPENSSL_BIN="
 if exist "%PROJECT_DIR%\build\Release\openssl.exe" set "OPENSSL_BIN=%PROJECT_DIR%\build\Release\openssl.exe"
@@ -332,45 +356,17 @@ popd >nul
 goto finish
 
 :certs_ready
-REM ------------------------------------------------------------------------------
-REM Donanim Lisansi Kontrolu (Yalnizca license.mass eksikse olusturulur)
-REM ------------------------------------------------------------------------------
-if exist "license.mass" goto license_ready
-if "%KEYGEN_BIN%"=="" (
-    echo   [X] license.mass eksik ve mass_keygen.exe bulunamadi.
-    set "EXIT_CODE=1"
-    popd >nul
-    goto finish
-)
-
-echo   [*] Donanim bagli Ed25519 license.mass olusturuluyor...
-if not exist "vendor_priv.pem" goto gen_vkeys
-if not exist "vendor_pub.pem" goto gen_vkeys
-goto sign_license
-
-:gen_vkeys
-"%KEYGEN_BIN%" gen-keys "vendor_priv.pem" "vendor_pub.pem" >nul 2>&1
-if errorlevel 1 goto lic_failed
-
-:sign_license
-"%KEYGEN_BIN%" sign --priv "vendor_priv.pem" --machine-id self --max-nodes 16 --expires 2030-12-31T23:59:59Z --out "license.mass" >nul 2>&1
-if errorlevel 1 goto lic_failed
-echo   [OK] license.mass hazir
-goto license_ready
-
-:lic_failed
-echo   [X] license.mass uretimi basarisiz oldu.
-set "EXIT_CODE=1"
-popd >nul
-goto finish
-
-:license_ready
+REM Free, open source (GNU AGPLv3) — no license key, no device limit.
+if exist ".mast_user_stopped" del /F /Q ".mast_user_stopped" >nul 2>&1
 if not exist "logs" mkdir "logs"
-echo   [*] Master [:6277] ve Node [%NODE_ID% - %NODE_ROLE%] baslatiliyor...
-powershell -NoProfile -Command "$a = @('--db','mass_state.db','--cert','certs\master.crt','--key','certs\master.key','--ca','certs\ca.crt','--license','license.mass','--enable-discovery','--log-file','logs\master.log'); if (Test-Path 'vendor_pub.pem') { $a += @('--pubkey','vendor_pub.pem') }; if ($env:MASS_REMOTE_URL) { $a += @('--remote-url',$env:MASS_REMOTE_URL) }; Start-Process -FilePath '%MASTER_BIN%' -ArgumentList $a -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
+echo   [*] Master [:6277], WebUI [:6280] ve Node [%NODE_ID% - %NODE_ROLE%] baslatiliyor...
+powershell -NoProfile -Command "$a = @('--db','mass_state.db','--cert','certs\master.crt','--key','certs\master.key','--ca','certs\ca.crt','--webui-dir','webui','--enable-discovery','--log-file','logs\master.log'); if ($env:MASS_REMOTE_URL) { $a += @('--remote-url',$env:MASS_REMOTE_URL) }; Start-Process -FilePath '%MASTER_BIN%' -ArgumentList $a -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
 ping -n 2 127.0.0.1 >nul
 if not "%NODE_BIN%"=="" (
     powershell -NoProfile -Command "Start-Process -FilePath '%NODE_BIN%' -ArgumentList @('--require-cmd-sig','--node-id','%NODE_ID%','--role','%NODE_ROLE%','--master-host','127.0.0.1','--master-port','8444','--port','8445','--ip','%LAN_IP%','--cert','certs\node.crt','--key','certs\node.key','--ca','certs\ca.crt','--log-file','logs\node.log') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
+)
+if exist "mast_keepalive.vbs" (
+    start "" wscript.exe //B //NoLogo "%PROJECT_DIR%\mast_keepalive.vbs"
 )
 
 if exist "%PROJECT_DIR%\bin\cloudflared.exe" (

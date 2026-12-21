@@ -431,6 +431,7 @@ namespace MassPortalInstaller
             try
             {
                 if (log != null) log("Stopping Mast Operation Mesh processes...");
+                RunSilentCmd("powershell.exe", "-NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*mast_keepalive.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\"");
                 foreach (string name in new[] { "mass_node", "mass_master", "cloudflared" })
                 {
                     foreach (Process p in Process.GetProcessesByName(name))
@@ -440,11 +441,24 @@ namespace MassPortalInstaller
                 }
                 System.Threading.Thread.Sleep(700);
 
-                if (log != null) log("Removing scheduled tasks...");
+                if (log != null) log("Removing scheduled tasks and Run entries...");
                 foreach (string taskName in new[] { "MAST_Operation_Mesh_Autostart", "MAST_Node_Autostart", "MASS_Portal_Autostart", "MASS_Node_Autostart" })
                 {
                     RunSilentCmd("schtasks", "/Delete /TN \"" + taskName + "\" /F");
                 }
+                try
+                {
+                    using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                    {
+                        if (runKey != null)
+                        {
+                            runKey.DeleteValue("MAST_Operation_Mesh_Autostart", false);
+                            runKey.DeleteValue("MAST_Operation_Mesh_KeepAlive", false);
+                            runKey.DeleteValue("MASS_Portal_Autostart", false);
+                        }
+                    }
+                }
+                catch { }
 
                 if (log != null) log("Removing Windows Firewall rules...");
                 foreach (string ruleName in new[] { "MAST Operation Mesh 6277", "MAST Discovery UDP 6277", "MAST Master mTLS 8444", "MAST Node mTLS 8445", "MAST Operation Mesh WebUI 6280" })
@@ -1871,9 +1885,58 @@ namespace MassPortalInstaller
             RunProc("netsh", "advfirewall firewall add rule name=\"MAST Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=private,domain", null, null);
         }
 
+        private void RegisterAutostartTask(string dir, bool isMaster)
+        {
+            RunProc("schtasks", "/Delete /TN \"MASS_Portal_Autostart\" /F", null, null);
+            try
+            {
+                using (RegistryKey runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (runKey != null) runKey.DeleteValue("MASS_Portal_Autostart", false);
+                }
+            }
+            catch { }
+
+            string vbsPath = Path.Combine(dir, "mast_keepalive.vbs");
+            string startBat = Path.Combine(dir, isMaster ? "start_mass_v3.bat" : "setup_mass_node_v3.bat");
+            string taskName = isMaster ? "MAST_Operation_Mesh_Autostart" : "MAST_Node_Autostart";
+            string exe = "cmd.exe";
+            string arg = string.Format("/c \"\\\"{0}\\\" --auto\"", startBat);
+            if (isMaster && File.Exists(vbsPath))
+            {
+                exe = "wscript.exe";
+                arg = string.Format("//B //NoLogo \"{0}\"", vbsPath);
+            }
+            else if (!File.Exists(startBat))
+            {
+                return;
+            }
+
+            string psCmd =
+                "$ErrorActionPreference='Stop'; " +
+                "$user=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; " +
+                "$a=New-ScheduledTaskAction -Execute $env:MAST_AS_EXE -Argument $env:MAST_AS_ARG -WorkingDirectory $env:MAST_AS_DIR; " +
+                "$t=New-ScheduledTaskTrigger -AtLogOn -User $user; " +
+                "$p=New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest; " +
+                "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew; " +
+                "Register-ScheduledTask -TaskName $env:MAST_AS_NAME -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
+            var env = new Dictionary<string, string>();
+            env["MAST_AS_EXE"] = exe;
+            env["MAST_AS_ARG"] = arg;
+            env["MAST_AS_DIR"] = dir;
+            env["MAST_AS_NAME"] = taskName;
+            ProcResult r = RunProc("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"" + psCmd + "\"", dir, env);
+            if (r.ExitCode != 0)
+            {
+                RunProc("schtasks", string.Format("/Create /TN \"{0}\" /TR \"\\\"{1}\\\" {2}\" /SC ONLOGON /RL HIGHEST /F", taskName, exe, arg), null, null);
+            }
+        }
+
         private void StartMasterAndLocalNode(string installDir, string nodeId, string role, string lanIp)
         {
             Directory.CreateDirectory(Path.Combine(installDir, "logs"));
+            string sentinel = Path.Combine(installDir, ".mast_user_stopped");
+            try { if (File.Exists(sentinel)) File.Delete(sentinel); } catch { }
             string masterExe = Path.Combine(installDir, @"build\Release\mass_master.exe");
             string nodeExe = Path.Combine(installDir, @"build\Release\mass_node.exe");
 
@@ -1910,6 +1973,19 @@ namespace MassPortalInstaller
                 WorkingDirectory = installDir, UseShellExecute = false, CreateNoWindow = true
             };
             Process.Start(nPsi);
+
+            string vbsPath = Path.Combine(installDir, "mast_keepalive.vbs");
+            if (File.Exists(vbsPath))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo("wscript.exe", string.Format("//B //NoLogo \"{0}\"", vbsPath))
+                    {
+                        WorkingDirectory = installDir, UseShellExecute = false, CreateNoWindow = true
+                    });
+                }
+                catch { }
+            }
         }
 
         private async Task<bool> ProbePortAsync(int port, int timeoutSec)
@@ -1976,12 +2052,7 @@ namespace MassPortalInstaller
                     ConfigureFirewall(true);
                     if (autoStart)
                     {
-                        string startBat = Path.Combine(dir, "start_mass_v3.bat");
-                        if (File.Exists(startBat))
-                        {
-                            RunProc("schtasks", "/Delete /TN \"MASS_Portal_Autostart\" /F", null, null);
-                            RunProc("schtasks", string.Format("/Create /TN \"MAST_Operation_Mesh_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", startBat), null, null);
-                        }
+                        RegisterAutostartTask(dir, true);
                     }
                 });
 
@@ -2192,6 +2263,15 @@ namespace MassPortalInstaller
             SetBusy(true);
             try
             {
+                string dir = _mgDirBox != null ? _mgDirBox.Text.Trim() : DetectDefaultInstallDir();
+                try
+                {
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    {
+                        File.WriteAllText(Path.Combine(dir, ".mast_user_stopped"), "stopped\n", new UTF8Encoding(false));
+                    }
+                }
+                catch { }
                 await Task.Run(() => StopAllMassProcesses());
                 SetProgress(0, T("Tüm MASS süreçleri durduruldu.", "All MASS processes stopped."));
                 RefreshManageStatus();
@@ -2283,12 +2363,7 @@ namespace MassPortalInstaller
                 mw.ConfigureFirewall(true);
                 if (autoStart)
                 {
-                    string startBat = Path.Combine(dir, "start_mass_v3.bat");
-                    if (File.Exists(startBat))
-                    {
-                        mw.RunProc("schtasks", "/Delete /TN \"MASS_Portal_Autostart\" /F", null, null);
-                        mw.RunProc("schtasks", string.Format("/Create /TN \"MAST_Operation_Mesh_Autostart\" /TR \"cmd.exe /c \\\"\\\"{0}\\\" --auto\\\"\" /SC ONLOGON /RL HIGHEST /F", startBat), null, null);
-                    }
+                    mw.RegisterAutostartTask(dir, true);
                 }
 
                 mw.StartMasterAndLocalNode(dir, nodeId, safeRole, lanIp);
