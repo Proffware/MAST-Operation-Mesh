@@ -1741,7 +1741,8 @@ int MasterServer::run() {
             }
             auto node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
             if (node_res && node_res->status == 401 && origin_hdrs.empty() && webui_signer_ &&
-                node_res->body.find("No trusted signer public key") != std::string::npos) {
+                (node_res->body.find("No trusted signer public key") != std::string::npos ||
+                 node_res->body.find("X-MASS-Cmd-Signature verification failed") != std::string::npos)) {
                 sync_signer_fn_(control_url, rec.target_node_id);
                 eff_hdrs = signer_fn_(rec.target_node_id, prop.action, rec.params);
                 node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
@@ -5154,7 +5155,8 @@ int MasterServer::run() {
                 target->first, "shell.exec", nlohmann::json{{"command", command}});
             auto node_res = node_cli->Post("/node/exec", hdrs, forward_wire, "application/json");
             if (node_res && node_res->status == 401 && webui_signer_keypair_ &&
-                node_res->body.find("No trusted signer public key") != std::string::npos) {
+                (node_res->body.find("No trusted signer public key") != std::string::npos ||
+                 node_res->body.find("X-MASS-Cmd-Signature verification failed") != std::string::npos)) {
                 sync_webui_signer_to_node(target->second, target->first);
                 hdrs = make_webui_cmd_sig_headers(
                     target->first, "shell.exec", nlohmann::json{{"command", command}});

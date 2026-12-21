@@ -101,7 +101,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (file_ide_pub.empty()) {
             trusted_ide_pub = rj.value("ide_pubkey_pem", "");
         }
-        if (trusted_webui_pub.empty() && rj.contains("webui_pubkey_pem") && rj["webui_pubkey_pem"].is_string()) {
+        if (rj.contains("webui_pubkey_pem") && rj["webui_pubkey_pem"].is_string()) {
             const std::string wp = rj["webui_pubkey_pem"].get<std::string>();
             if (!wp.empty() && crypto::is_valid_ecdsa_p256_public_key_pem(wp)) {
                 trusted_webui_pub = wp;
@@ -418,7 +418,7 @@ int run_node_daemon(const NodeConfig& cfg) {
                 trusted_ide_pub = val;
             }
         }
-        if (trusted_webui_pub.empty() && body.contains("webui_pubkey_pem") && body["webui_pubkey_pem"].is_string()) {
+        if (body.contains("webui_pubkey_pem") && body["webui_pubkey_pem"].is_string()) {
             const std::string val = body["webui_pubkey_pem"].get<std::string>();
             if (!val.empty() && crypto::is_valid_ecdsa_p256_public_key_pem(val)) {
                 trusted_webui_pub = val;
