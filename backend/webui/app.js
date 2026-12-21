@@ -1469,7 +1469,7 @@
             <strong>Mast Operation Mesh GUI Installer</strong> (or CLI) on the new machine to automatically issue and install its dedicated ECDSA P-256 mTLS certificate.
           </div>
 
-          <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+          <div style="padding:12px 0;border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
               <span class="overline">Single-Use Join Token</span>
               <span id="join-token-ttl" class="mono" style="font-size:11.5px;color:var(--text-3);">Generating...</span>
@@ -1482,31 +1482,31 @@
             <div id="join-master-meta" class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:8px;"></div>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:12px 0;border-bottom:1px solid var(--divider);">
+            <div>
               <div class="overline" style="margin-bottom:6px;">Option A — Windows GUI Installer</div>
               <div style="font-size:12.5px;color:var(--text-2);line-height:1.5;">
-                1. Run <span class="mono">MASS-Portal-Installer.exe</span> on the target PC.<br>
+                1. Run <span class="mono">Mast-Operation-Mesh-Installer.exe</span> on the target PC.<br>
                 2. Select <strong>Join as Worker Node</strong>.<br>
                 3. Paste the Join Token above and click <strong>Install &amp; Connect</strong>.
               </div>
             </div>
-            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;">
+            <div>
               <div class="overline" style="margin-bottom:6px;">Option B — 1-Line Terminal</div>
               <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Linux / Raspberry Pi:</div>
               <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
-                <code id="join-cmd-linux" class="mono" style="font-size:11px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+                <code id="join-cmd-linux" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
                 <button class="btn btn-xs" id="join-copy-linux">Copy</button>
               </div>
               <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Windows PowerShell:</div>
               <div style="display:flex;gap:6px;align-items:center;">
-                <code id="join-cmd-win" class="mono" style="font-size:11px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+                <code id="join-cmd-win" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
                 <button class="btn btn-xs" id="join-copy-win">Copy</button>
               </div>
             </div>
           </div>
 
-          <div id="join-live-status" style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-3);padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);">
+          <div id="join-live-status" style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-3);padding:6px 0;">
             ${statusDotSvg(false)} <span>Waiting for new node enrollment...</span>
           </div>
         </div>
@@ -2872,7 +2872,7 @@
           </div>
         </div>
         <textarea id="mem-md-editor" class="textarea" style="height:calc(100% - 46px);min-height:360px;resize:none;">${esc(current)}</textarea>
-        <div id="mem-md-preview" class="md-content hidden" style="height:calc(100% - 46px);overflow-y:auto;padding:14px 16px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-sm);"></div>
+        <div id="mem-md-preview" class="md-content hidden" style="height:calc(100% - 46px);overflow-y:auto;padding:12px 0;border-top:1px solid var(--divider);background:transparent;"></div>
       `,
       buttons: [
         { label: 'Clear mem.md', cls: 'btn-danger', onClick: async (close) => {
@@ -3314,7 +3314,7 @@
         openDialog({
           title: card.querySelector('.md-diagram-label')?.textContent || 'Diagram',
           large: true,
-          bodyHtml: `<div style="display:flex;align-items:center;justify-content:center;min-height:100%;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:auto;">${canvas.innerHTML}</div>`,
+          bodyHtml: `<div style="display:flex;align-items:center;justify-content:center;min-height:100%;padding:12px 0;border-top:1px solid var(--divider);background:transparent;overflow:auto;">${canvas.innerHTML}</div>`,
           buttons: [{ label: 'Close' }]
         });
       }
@@ -3549,7 +3549,7 @@
         <span class="status-badge warn">${esc(p.action_id)}</span>
       </div>
       <div style="margin-bottom:8px;">${esc(p.description || '')}</div>
-      <pre class="card-elevated mono" style="font-size:12px;color:var(--muted);white-space:pre-wrap;margin-bottom:10px;">${esc(JSON.stringify(p.params || {}, null, 2))}</pre>
+      <pre class="mono" style="font-size:12px;color:var(--muted);white-space:pre-wrap;padding:10px 0 0;margin:8px 0 10px;border-top:1px solid var(--divider);background:transparent;">${esc(JSON.stringify(p.params || {}, null, 2))}</pre>
       <div style="display:flex;gap:8px;">
         <button class="btn btn-ok btn-sm" data-approve-id="${esc(p.action_id)}">Approve &amp; Execute</button>
         <button class="btn btn-danger btn-sm" data-reject-id="${esc(p.action_id)}">Reject</button>
@@ -4541,7 +4541,7 @@
     const list = Object.values(fw);
     $('rmm-comp-scores').innerHTML = list.map(f => {
       const cls = f.score < 60 ? 'danger' : (f.score < 85 ? 'warn' : '');
-      return `<div class="card-elevated"><div class="overline">${esc(f.framework)}</div><div class="rmm-score-big ${cls}" style="margin-top:4px;">${f.score}%</div><div class="mono" style="font-size:11.5px;color:var(--text-3);">${f.passed}/${f.total} controls passed</div></div>`;
+      return `<div class="kv-flat"><div class="overline">${esc(f.framework)}</div><div class="rmm-score-big ${cls}" style="margin-top:4px;">${f.score}%</div><div class="mono" style="font-size:11.5px;color:var(--text-3);">${f.passed}/${f.total} controls passed</div></div>`;
     }).join('');
     const ctrls = list.flatMap(f => (f.controls || []).map(c => ({ fw: f.framework, ...c })));
     $('rmm-comp-controls').innerHTML = `<table class="data-table"><thead><tr><th>Framework</th><th>Control</th><th>Status</th><th>Detail</th></tr></thead><tbody>${ctrls.map(c => `<tr>

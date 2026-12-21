@@ -2278,6 +2278,93 @@ html, body {
   .report-sheet { border: 0 !important; background: #fff !important; color: #111 !important; padding: 0 !important; }
   .report-sheet .data-table th, .report-sheet .data-table td { color: #111 !important; border-color: #ccc !important; }
 }
+
+/* ==================== STRICT NO CARD-IN-CARD OVERRIDE ==================== */
+.card .card,
+.card .card-elevated,
+.card .kpi-tile,
+.card .rmm-pre,
+.card .table-scroll,
+.card .ticket-comment,
+.card .hw-branch,
+.card .fleet-mini,
+.modal .card,
+.modal .card-elevated,
+.modal .kpi-tile,
+.modal .rmm-pre,
+.modal .table-scroll,
+.modal .ticket-comment,
+.report-sheet .card,
+.report-sheet .card-elevated,
+.report-sheet .table-scroll,
+.node-card .node-metric-box,
+.node-card .offline-metrics-banner,
+.activity-panel .activity-item,
+.mesh-chat .tool-card,
+.mesh-chat .pending-card,
+.mesh-chat .md-diagram-card,
+.mesh-chat .md-code-block,
+.mesh-chat .md-table-wrap,
+.mesh-chat .prompt-card,
+.mesh-chat .no-model-alert,
+.mesh-chat .shutdown-countdown-card,
+.mesh-threads .thread-item {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  border-radius: 0 !important;
+}
+.card .rmm-pre,
+.modal .rmm-pre {
+  border-top: 1px solid var(--divider) !important;
+  padding: 10px 0 0 !important;
+}
+.card .table-scroll,
+.modal .table-scroll,
+.report-sheet .table-scroll {
+  border-top: 1px solid var(--divider) !important;
+  margin-top: 8px;
+}
+.card .ticket-comment {
+  border-bottom: 1px solid var(--divider) !important;
+  padding: 10px 0 !important;
+}
+.card .ticket-comment.internal {
+  border-left: 2px solid var(--warn) !important;
+  padding-left: 10px !important;
+}
+.mesh-chat .tool-card,
+.mesh-chat .md-diagram-card,
+.mesh-chat .md-code-block,
+.mesh-chat .md-table-wrap {
+  border-top: 1px solid var(--divider) !important;
+  border-bottom: 1px solid var(--divider) !important;
+}
+.mesh-chat .pending-card,
+.mesh-chat .no-model-alert,
+.mesh-chat .shutdown-countdown-card {
+  border-left: 2px solid var(--warn) !important;
+  border-top: 1px solid var(--divider) !important;
+  border-bottom: 1px solid var(--divider) !important;
+  padding: 10px 12px !important;
+}
+.mesh-chat .prompt-card {
+  border-bottom: 1px solid var(--divider) !important;
+  padding: 10px 2px !important;
+}
+.mesh-chat .prompt-card:hover:not(:disabled) {
+  background: var(--surface-2) !important;
+}
+.mesh-threads .thread-item {
+  border-bottom: 1px solid var(--divider) !important;
+  padding: 10px 6px !important;
+}
+.mesh-threads .thread-item.active {
+  border-left: 2px solid var(--cream, #efe8d4) !important;
+  background: var(--surface-2) !important;
+}
 </style>
 </head>
 <body>
@@ -3312,7 +3399,7 @@ html, body {
               <label style="display:inline-flex;align-items:center;gap:6px;"><input id="rmm-pol-reboot-app" type="checkbox" checked style="accent-color:var(--cream);"> Require Reboot Approval</label>
               <button id="rmm-pol-save" class="btn btn-primary btn-sm" style="margin-left:auto;">Save Policy</button>
             </div>
-            <div class="table-scroll" style="max-height:200px;border:1px solid var(--border);border-radius:var(--r-sm);">
+            <div class="table-scroll" style="max-height:200px;border-top:1px solid var(--divider);margin-top:8px;">
               <table class="data-table">
                 <thead><tr><th>Policy</th><th>Mode</th><th>Thresholds (W/C)</th><th>Patch Window</th><th></th></tr></thead>
                 <tbody id="rmm-policies-tbody"></tbody>
@@ -3428,7 +3515,7 @@ html, body {
               <button id="rmm-ch-test" class="btn btn-sm">Send Test</button>
               <button id="rmm-ch-save" class="btn btn-primary btn-sm">Add Channel</button>
             </div>
-            <div class="table-scroll" style="max-height:180px;border:1px solid var(--border);border-radius:var(--r-sm);">
+            <div class="table-scroll" style="max-height:180px;border-top:1px solid var(--divider);margin-top:8px;">
               <table class="data-table">
                 <thead><tr><th>Name</th><th>Kind</th><th>Min Sev</th><th>State</th><th></th></tr></thead>
                 <tbody id="rmm-channels-tbody"></tbody>
@@ -3541,7 +3628,7 @@ html, body {
             <span class="overline" id="rmm-ops-output-title">Live Fleet Operations Output</span>
             <span class="mono" id="rmm-ops-status" style="font-size:12px;color:var(--text-3);">Idle</span>
           </div>
-          <div id="rmm-ops-approval-bar" class="hidden" style="margin-bottom:8px;padding:10px 12px;border:1px solid var(--warn);border-radius:var(--r-sm);background:var(--surface-2);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></div>
+          <div id="rmm-ops-approval-bar" class="hidden" style="margin-bottom:8px;padding:8px 12px;border-left:2px solid var(--warn);border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);background:transparent;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></div>
           <pre id="rmm-ops-output" class="rmm-pre">Select a node and run Patch Scan, Software/Hardware Inventory, AV/Backup Posture, or Package Deploy.</pre>
         </div>
 
@@ -3784,7 +3871,7 @@ html, body {
                 <span id="tk-det-prio-pill" class="pill-neutral">medium</span>
               </div>
               <div id="tk-det-meta" class="node-meta-strip" style="margin-bottom:12px;"></div>
-              <div id="tk-det-desc" style="padding:10px 12px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);color:var(--text-2);font-size:13px;white-space:pre-wrap;margin-bottom:12px;"></div>
+              <div id="tk-det-desc" style="padding:10px 0;border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);color:var(--text-2);font-size:13px;white-space:pre-wrap;margin-bottom:12px;"></div>
               <div class="rmm-form-row" style="margin-bottom:14px;">
                 <div>
                   <label class="field-label" for="tk-det-status">Status</label>
@@ -3844,7 +3931,7 @@ html, body {
                 <select id="rmm-sc-run-node" class="select select-sm" style="width:200px;"></select>
                 <button id="rmm-sc-save" class="btn btn-primary btn-sm" style="margin-left:auto;">Save Script</button>
               </div>
-              <div class="table-scroll" style="max-height:220px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:220px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Script</th><th>Lang</th><th>Risk</th><th>Actions</th></tr></thead>
                   <tbody id="rmm-scripts-tbody"></tbody>
@@ -3870,14 +3957,14 @@ html, body {
                 <div><label class="field-label" for="rmm-job-interval">Every (min)</label><input id="rmm-job-interval" type="number" class="input input-sm mono" value="360"></div>
                 <button id="rmm-job-create" class="btn btn-primary btn-sm">Schedule</button>
               </div>
-              <div class="table-scroll" style="max-height:170px;border:1px solid var(--border);border-radius:var(--r-sm);margin-bottom:10px;">
+              <div class="table-scroll" style="max-height:170px;border-top:1px solid var(--divider);margin-top:8px;margin-bottom:10px;">
                 <table class="data-table">
                   <thead><tr><th>Job</th><th>Action</th><th>Interval</th><th>State</th><th></th></tr></thead>
                   <tbody id="rmm-jobs-tbody"></tbody>
                 </table>
               </div>
               <div class="overline" style="margin-bottom:6px;">Recent Job Runs</div>
-              <div class="table-scroll" style="max-height:130px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:130px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Job</th><th>Node</th><th>Result</th><th>Output</th></tr></thead>
                   <tbody id="rmm-jobruns-tbody"></tbody>
@@ -3885,7 +3972,7 @@ html, body {
               </div>
             </div>
           </div>
-          <div id="rmm-script-approval-bar" class="hidden" style="margin-top:10px;margin-bottom:8px;padding:10px 12px;border:1px solid var(--warn);border-radius:var(--r-sm);background:var(--surface-2);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></div>
+          <div id="rmm-script-approval-bar" class="hidden" style="margin-top:10px;margin-bottom:8px;padding:8px 12px;border-left:2px solid var(--warn);border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);background:transparent;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;"></div>
           <pre id="rmm-script-out" class="rmm-pre hidden"></pre>
         </div>
 
@@ -3924,7 +4011,7 @@ html, body {
                 <div><label class="field-label" for="rmm-psa-token">API Token</label><input id="rmm-psa-token" type="password" class="input input-sm mono" placeholder="Bearer / Basic API token" autocomplete="off"></div>
                 <button id="rmm-psa-save" class="btn btn-primary btn-sm">Save Connector</button>
               </div>
-              <div class="table-scroll" style="max-height:130px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:130px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Provider</th><th>URL</th><th>Project</th><th></th></tr></thead>
                   <tbody id="rmm-psa-tbody"></tbody>
@@ -4027,7 +4114,7 @@ html, body {
                 <div><label class="field-label" for="rmm-usr-pw">Password (min 12)</label><input id="rmm-usr-pw" type="password" class="input input-sm" placeholder="12+ chars (letters + digits)" autocomplete="new-password"></div>
                 <button id="rmm-usr-create" class="btn btn-primary btn-sm">Create User</button>
               </div>
-              <div class="table-scroll" style="max-height:260px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:260px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Username</th><th>Role</th><th>Client Scope</th><th>Created</th><th></th></tr></thead>
                   <tbody id="rmm-users-tbody"></tbody>
@@ -4050,7 +4137,7 @@ html, body {
                 <button id="rmm-key-create" class="btn btn-primary btn-sm">Issue Key</button>
               </div>
               <div id="rmm-key-reveal" class="rmm-pre hidden" style="margin-bottom:10px;"></div>
-              <div class="table-scroll" style="max-height:220px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:220px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Name</th><th>Prefix</th><th>Role</th><th>Status</th><th></th></tr></thead>
                   <tbody id="rmm-keys-tbody"></tbody>
@@ -4110,7 +4197,7 @@ html, body {
                 <div><label class="field-label" for="rmm-rel-sig">Ed25519 Sig (Base64)</label><input id="rmm-rel-sig" class="input input-sm mono" placeholder="Base64 signature" autocomplete="off" spellcheck="false"></div>
                 <button id="rmm-rel-save" class="btn btn-primary btn-sm">Register</button>
               </div>
-              <div class="table-scroll" style="max-height:170px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:170px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Version</th><th>Platform</th><th>SHA-256</th></tr></thead>
                   <tbody id="rmm-releases-tbody"></tbody>
@@ -4132,7 +4219,7 @@ html, body {
                 <div><label class="field-label" for="rmm-plg-cmd">Command Template</label><input id="rmm-plg-cmd" class="input input-sm mono" placeholder="docker ps --format table" autocomplete="off" spellcheck="false"></div>
                 <button id="rmm-plg-save" class="btn btn-primary btn-sm">Register Plugin</button>
               </div>
-              <div class="table-scroll" style="max-height:170px;border:1px solid var(--border);border-radius:var(--r-sm);">
+              <div class="table-scroll" style="max-height:170px;border-top:1px solid var(--divider);margin-top:8px;">
                 <table class="data-table">
                   <thead><tr><th>Plugin</th><th>Action</th><th>Risk</th><th></th></tr></thead>
                   <tbody id="rmm-plugins-tbody"></tbody>
@@ -4336,7 +4423,7 @@ html, body {
       <button class="btn btn-sm" id="transfers-close-btn">Close</button>
     </div>
     <div class="modal-body">
-      <div class="card-elevated" style="margin-bottom:14px;">
+      <div style="padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--divider);">
         <div class="overline" style="margin-bottom:8px;">Start New Transfer</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
           <div>
@@ -4363,7 +4450,7 @@ html, body {
           <button id="xfer-refresh-btn" class="btn btn-sm">Refresh Jobs</button>
         </div>
       </div>
-      <div class="table-scroll" style="max-height:320px;border:1px solid var(--hairline);border-radius:var(--r-sm);">
+      <div class="table-scroll" style="max-height:320px;border-top:1px solid var(--divider);margin-top:8px;">
         <table class="data-table">
           <thead>
             <tr>
