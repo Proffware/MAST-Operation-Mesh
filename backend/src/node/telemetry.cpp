@@ -251,11 +251,11 @@ std::string read_os_info() {
 #endif
 }
 
-void parse_nvidia_smi_stream(FILE* pipe, master::NodeTelemetrySnapshot& snap) {
-    if (!pipe) return;
-    std::array<char, 512> buf{};
-    while (fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
-        const std::string line = trim(buf.data());
+void parse_nvidia_smi_text(const std::string& text, master::NodeTelemetrySnapshot& snap) {
+    std::istringstream stream(text);
+    std::string raw_line;
+    while (std::getline(stream, raw_line)) {
+        const std::string line = trim(raw_line);
         if (line.empty()) continue;
         std::istringstream iss(line);
         std::string name, util, temp, used_mb, total_mb;
@@ -286,13 +286,70 @@ void collect_all_gpus(master::NodeTelemetrySnapshot& snap) {
         const std::filesystem::path nvsmi = std::filesystem::path(sys_dir) / "nvidia-smi.exe";
         std::error_code ec;
         if (std::filesystem::is_regular_file(nvsmi, ec)) {
-            const std::string cmd = "\"" + nvsmi.string() +
+            std::string cmdline = "\"" + nvsmi.string() +
                 "\" --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total "
-                "--format=csv,noheader,nounits 2>NUL";
-            FILE* pipe = _popen(cmd.c_str(), "r");
-            if (pipe) {
-                parse_nvidia_smi_stream(pipe, snap);
-                _pclose(pipe);
+                "--format=csv,noheader,nounits";
+
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.bInheritHandle = TRUE;
+
+            HANDLE read_pipe = nullptr;
+            HANDLE write_pipe = nullptr;
+            if (CreatePipe(&read_pipe, &write_pipe, &sa, 0)) {
+                SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+                HANDLE nul_handle = CreateFileA(
+                    "NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+                STARTUPINFOA si{};
+                si.cb = sizeof(si);
+                si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+                si.wShowWindow = SW_HIDE;
+                si.hStdInput = nullptr;
+                si.hStdOutput = write_pipe;
+                si.hStdError = (nul_handle != INVALID_HANDLE_VALUE) ? nul_handle : write_pipe;
+
+                PROCESS_INFORMATION pi{};
+                const BOOL created = CreateProcessA(
+                    nvsmi.string().c_str(),
+                    cmdline.data(),
+                    nullptr,
+                    nullptr,
+                    TRUE,
+                    CREATE_NO_WINDOW,
+                    nullptr,
+                    nullptr,
+                    &si,
+                    &pi);
+
+                CloseHandle(write_pipe);
+                if (nul_handle != INVALID_HANDLE_VALUE) {
+                    CloseHandle(nul_handle);
+                }
+
+                if (created) {
+                    std::string output;
+                    std::array<char, 512> buf{};
+                    DWORD bytes_read = 0;
+                    constexpr std::size_t kMaxBytes = 64 * 1024;
+                    while (output.size() < kMaxBytes &&
+                           ReadFile(read_pipe, buf.data(), static_cast<DWORD>(buf.size()), &bytes_read, nullptr) &&
+                           bytes_read > 0) {
+                        output.append(buf.data(), bytes_read);
+                    }
+                    if (WaitForSingleObject(pi.hProcess, 3000) == WAIT_TIMEOUT) {
+                        TerminateProcess(pi.hProcess, 1);
+                    }
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    CloseHandle(read_pipe);
+                    if (!output.empty()) {
+                        parse_nvidia_smi_text(output, snap);
+                    }
+                } else {
+                    CloseHandle(read_pipe);
+                }
             }
         }
     }
@@ -303,8 +360,16 @@ void collect_all_gpus(master::NodeTelemetrySnapshot& snap) {
             "--format=csv,noheader,nounits 2>/dev/null",
             "r");
         if (pipe) {
-            parse_nvidia_smi_stream(pipe, snap);
+            std::string output;
+            std::array<char, 512> buf{};
+            constexpr std::size_t kMaxBytes = 64 * 1024;
+            while (output.size() < kMaxBytes && fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
+                output.append(buf.data());
+            }
             pclose(pipe);
+            if (!output.empty()) {
+                parse_nvidia_smi_text(output, snap);
+            }
         }
     }
 
