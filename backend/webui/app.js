@@ -15,6 +15,8 @@
     'rmm-backups': 'Cloud Backup',
     'rmm-tickets': 'Tickets',
     'rmm-auto': 'Automation & Network',
+    'rmm-docs': 'Documentation & Vault',
+    'rmm-reports': 'Reports & Exports',
     'rmm-compliance': 'Compliance, RBAC & Ecosystem',
     settings: 'Settings & Audit'
   };
@@ -811,6 +813,8 @@
     if (view === 'rmm-backups') loadBackupsView();
     if (view === 'rmm-tickets') loadTicketsView();
     if (view === 'rmm-auto') loadRmmAutoView();
+    if (view === 'rmm-docs' && window.__mastLoadDocsView) window.__mastLoadDocsView();
+    if (view === 'rmm-reports' && window.__mastLoadReportsView) window.__mastLoadReportsView();
     if (view === 'rmm-compliance') loadRmmComplianceView();
     if (view === 'settings') { fetchSettings(); fetchAudit(); }
   }
@@ -5735,6 +5739,1166 @@
     mo.observe(sidebar, { subtree: true, attributes: true, attributeFilter: ['class', 'data-value'] });
     syncActiveGroupHighlight();
     syncFleetDot();
+  })();
+
+  /* ==================== RMM PARITY MODULE (DOCS, VAULT, REPORTS, INSPECTOR, HEALTH TABLE) ==================== */
+  (function initRmmParityModule() {
+    const rmmExt = {
+      meta: {},
+      tenants: { organizations: [], clients: [], sites: [], groups: [], node_tenants: {} },
+      alerts: [],
+      tickets: [],
+      jobs: [],
+      docs: [],
+      vault: [],
+      fleetInv: { software_items: [], av_posture: [], hardware_nodes: [], patch_nodes: [] },
+      backupRuns: [],
+      backupJobs: [],
+      auditEntries: [],
+      patchMatrix: [],
+      orgScope: 'all',
+      healthFilter: 'all',
+      osFilter: 'all',
+      layout: localStorage.getItem('mast_dash_layout') || 'cards',
+      cols: (() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem('mast_dev_cols') || 'null');
+          if (Array.isArray(saved) && saved.length) return saved;
+        } catch (_) {}
+        return ['hostname', 'status', 'health', 'org', 'os', 'ip', 'cpu', 'ram', 'disk', 'alerts', 'maint'];
+      })(),
+      inspectorNode: '',
+      inspectorTab: 'overview',
+      vaultTimer: null,
+      customRows: [],
+      customCols: [],
+      lastReportRows: [],
+      lastReportHeaders: [],
+      lastReportName: 'report'
+    };
+
+    const ALL_DEV_COLS = [
+      { id: 'hostname', label: 'Hostname' },
+      { id: 'status', label: 'Status' },
+      { id: 'health', label: 'Health' },
+      { id: 'org', label: 'Organization' },
+      { id: 'os', label: 'OS' },
+      { id: 'role', label: 'Role' },
+      { id: 'ip', label: 'IP Address' },
+      { id: 'cpu', label: 'CPU %' },
+      { id: 'ram', label: 'RAM %' },
+      { id: 'disk', label: 'Disk %' },
+      { id: 'temp', label: 'Temp C' },
+      { id: 'gpu', label: 'GPU' },
+      { id: 'patches', label: 'Pending Patches' },
+      { id: 'alerts', label: 'Open Alerts' },
+      { id: 'maint', label: 'Maintenance' },
+      { id: 'asset_tag', label: 'Asset Tag' },
+      { id: 'serial', label: 'Serial Number' },
+      { id: 'last_seen', label: 'Last Seen' }
+    ];
+
+    function csvEscape(v) {
+      const s = (v === null || v === undefined) ? '' : String(v);
+      return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+    }
+
+    function exportCsvFile(filename, headers, rows) {
+      const lines = [headers.map(csvEscape).join(',')];
+      (rows || []).forEach(r => lines.push(r.map(csvEscape).join(',')));
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 250);
+    }
+
+    function fmtIsoShort(s) {
+      if (!s) return '-';
+      return String(s).replace('T', ' ').replace('Z', '').slice(0, 19);
+    }
+
+    function nodeOrgInfo(nodeId) {
+      const nt = (rmmExt.tenants.node_tenants || {})[nodeId];
+      if (!nt) return { orgId: 0, orgName: 'Unassigned', clientName: '-', siteName: '-', groupName: '-' };
+      const grp = (rmmExt.tenants.groups || []).find(g => g.id === nt.group_id);
+      const site = grp ? (rmmExt.tenants.sites || []).find(s => s.id === grp.site_id) : null;
+      const cli = site ? (rmmExt.tenants.clients || []).find(c => c.id === site.client_id)
+        : (rmmExt.tenants.clients || []).find(c => c.id === nt.client_id);
+      const org = cli ? (rmmExt.tenants.organizations || []).find(o => o.id === cli.org_id) : null;
+      return {
+        orgId: org ? org.id : (cli ? cli.org_id : 0),
+        orgName: org ? org.name : (cli ? cli.name : 'Default'),
+        clientName: cli ? cli.name : '-',
+        siteName: site ? site.name : '-',
+        groupName: grp ? grp.name : '-'
+      };
+    }
+
+    function nodeOpenAlerts(nodeId) {
+      return (rmmExt.alerts || []).filter(a => a.node_id === nodeId && a.status === 'open');
+    }
+
+    function nodePendingPatches(nodeId) {
+      const p = (rmmExt.fleetInv.patch_nodes || []).find(x => x.node_id === nodeId);
+      if (!p || !p.data) return 0;
+      const d = p.data;
+      if (typeof d.pending_count === 'number') return d.pending_count;
+      if (Array.isArray(d.updates)) return d.updates.length;
+      if (Array.isArray(d.pending)) return d.pending.length;
+      return 0;
+    }
+
+    function classifyHealth(n) {
+      const meta = rmmExt.meta[n.node_id] || {};
+      if (meta.in_maintenance) return 'maintenance';
+      if (!n.online) return 'offline';
+      const oa = nodeOpenAlerts(n.node_id);
+      if (oa.some(a => a.severity === 'critical')) return 'unhealthy';
+      const cpu = Number(n.cpu_percent) || 0;
+      const ram = (Number(n.ram_total_gb) > 0) ? (100 * Number(n.ram_used_gb || 0) / Number(n.ram_total_gb)) : 0;
+      const disk = (Number(n.disk_total_gb) > 0) ? (100 * Number(n.disk_used_gb || 0) / Number(n.disk_total_gb)) : 0;
+      if (cpu >= 92 || ram >= 92 || disk >= 92) return 'unhealthy';
+      if (oa.length > 0 || cpu >= 80 || ram >= 80 || disk >= 80 || nodePendingPatches(n.node_id) > 0) return 'attention';
+      return 'healthy';
+    }
+
+    function healthBadgeHtml(h) {
+      const map = {
+        healthy: ['ok', 'Healthy'],
+        attention: ['warn', 'Attention'],
+        unhealthy: ['danger', 'Unhealthy'],
+        offline: ['muted', 'Offline'],
+        maintenance: ['info', 'Maintenance']
+      };
+      const [cls, lbl] = map[h] || ['muted', 'Unknown'];
+      return `<span class="health-chip" style="padding:2px 8px;font-size:11px;cursor:default;"><span class="health-chip-dot ${cls}"></span>${lbl}</span>`;
+    }
+
+    function computeTicketSla(t) {
+      if (!t || t.status === 'resolved' || t.status === 'closed') return { cls: 'ok', label: 'Closed' };
+      const targetHrs = { critical: 1, high: 4, medium: 24, low: 72 }[String(t.priority || 'medium').toLowerCase()] || 24;
+      const createdMs = Date.parse(t.created_at || '');
+      if (!Number.isFinite(createdMs)) return { cls: 'ok', label: `${targetHrs}h SLA` };
+      const remMin = Math.round(((createdMs + targetHrs * 3600000) - Date.now()) / 60000);
+      if (remMin < 0) {
+        const hrs = Math.abs(remMin) >= 60 ? `${Math.floor(Math.abs(remMin) / 60)}h` : `${Math.abs(remMin)}m`;
+        return { cls: 'danger', label: `Breached ${hrs}` };
+      }
+      const hrs = remMin >= 60 ? `${Math.floor(remMin / 60)}h ${remMin % 60}m` : `${remMin}m`;
+      return { cls: remMin <= 60 ? 'warn' : 'ok', label: `${hrs} left` };
+    }
+
+    async function refreshParityContext() {
+      if (!state.csrf && !document.cookie) return;
+      try {
+        const [metaR, tenR, alR, tkR, jobR, docR, invR] = await Promise.all([
+          api('/api/rmm/node-meta'),
+          api('/api/rmm/tenants'),
+          api('/api/rmm/alerts?limit=200'),
+          api('/api/rmm/tickets?limit=200'),
+          api('/api/rmm/jobs'),
+          api('/api/rmm/docs'),
+          api('/api/rmm/inventory/fleet')
+        ]);
+        if (metaR.ok && metaR.data) rmmExt.meta = metaR.data.meta || {};
+        if (tenR.ok && tenR.data) rmmExt.tenants = tenR.data;
+        if (alR.ok && alR.data) rmmExt.alerts = alR.data.alerts || [];
+        if (tkR.ok && tkR.data) rmmExt.tickets = tkR.data.tickets || [];
+        if (jobR.ok && jobR.data) rmmExt.jobs = jobR.data.jobs || [];
+        if (docR.ok && docR.data) rmmExt.docs = docR.data.docs || [];
+        if (invR.ok && invR.data) rmmExt.fleetInv = invR.data;
+        populateOrgScopeSelects();
+        renderParityDashboard();
+        enhanceTicketQueue();
+      } catch (_) {}
+    }
+
+    function populateOrgScopeSelects() {
+      const orgs = rmmExt.tenants.organizations || [];
+      ['dash-org-scope', 'rep-org-scope'].forEach(id => {
+        const sel = $(id);
+        if (!sel) return;
+        const cur = sel.value || 'all';
+        sel.innerHTML = `<option value="all">${id === 'dash-org-scope' ? 'All Organizations (System)' : 'All Organizations'}</option>` +
+          orgs.map(o => `<option value="${o.id}">${esc(o.name)}</option>`).join('');
+        sel.value = [...sel.options].some(o => o.value === cur) ? cur : 'all';
+      });
+    }
+
+    function getFilteredDashNodes() {
+      const q = (state.dashSearch || '').trim().toLowerCase();
+      return (state.nodes || []).filter(n => {
+        const oi = nodeOrgInfo(n.node_id);
+        if (rmmExt.orgScope !== 'all' && String(oi.orgId) !== String(rmmExt.orgScope)) return false;
+        const osLow = (n.os || '').toLowerCase();
+        if (rmmExt.osFilter !== 'all' && !osLow.includes(rmmExt.osFilter)) return false;
+        const h = classifyHealth(n);
+        if (rmmExt.healthFilter !== 'all' && h !== rmmExt.healthFilter) return false;
+        if (state.dashFilter === 'online' && !n.online) return false;
+        if (state.dashFilter === 'offline' && n.online) return false;
+        if (q) {
+          const hay = [n.hostname, n.node_id, n.ip, n.role, n.os, oi.orgName].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderColPicker() {
+      const host = $('dash-cols-picker');
+      if (!host) return;
+      host.innerHTML = ALL_DEV_COLS.map(c =>
+        `<label><input type="checkbox" data-dev-col="${c.id}"${rmmExt.cols.includes(c.id) ? ' checked' : ''} style="accent-color:var(--cream);"> ${esc(c.label)}</label>`
+      ).join('');
+      host.querySelectorAll('input[data-dev-col]').forEach(inp => {
+        inp.onchange = () => {
+          const id = inp.dataset.devCol;
+          if (inp.checked && !rmmExt.cols.includes(id)) rmmExt.cols.push(id);
+          if (!inp.checked) rmmExt.cols = rmmExt.cols.filter(x => x !== id);
+          if (!rmmExt.cols.length) rmmExt.cols = ['hostname', 'status'];
+          localStorage.setItem('mast_dev_cols', JSON.stringify(rmmExt.cols));
+          renderParityDashboard();
+        };
+      });
+    }
+
+    function devCellVal(n, colId) {
+      const oi = nodeOrgInfo(n.node_id);
+      const meta = rmmExt.meta[n.node_id] || {};
+      const ramPct = (Number(n.ram_total_gb) > 0) ? Math.round(100 * Number(n.ram_used_gb || 0) / Number(n.ram_total_gb)) : 0;
+      const diskPct = (Number(n.disk_total_gb) > 0) ? Math.round(100 * Number(n.disk_used_gb || 0) / Number(n.disk_total_gb)) : 0;
+      const oa = nodeOpenAlerts(n.node_id).length;
+      switch (colId) {
+        case 'hostname': return n.hostname || n.node_id;
+        case 'status': return n.online ? 'Online' : 'Offline';
+        case 'health': return classifyHealth(n);
+        case 'org': return oi.orgName;
+        case 'os': return n.os || '-';
+        case 'role': return n.role || 'node';
+        case 'ip': return n.ip || '-';
+        case 'cpu': return n.online ? `${Math.round(Number(n.cpu_percent) || 0)}%` : '-';
+        case 'ram': return n.online ? `${ramPct}%` : '-';
+        case 'disk': return n.online ? `${diskPct}%` : '-';
+        case 'temp': return (Number(n.cpu_temp_c) > 0) ? `${Math.round(n.cpu_temp_c)}°C` : '-';
+        case 'gpu': return n.gpu_name || (Array.isArray(n.gpus) && n.gpus[0] ? n.gpus[0].name : '-');
+        case 'patches': return nodePendingPatches(n.node_id);
+        case 'alerts': return oa;
+        case 'maint': return meta.in_maintenance ? 'Active' : '-';
+        case 'asset_tag': return meta.asset_tag || '-';
+        case 'serial': return meta.serial_number || '-';
+        case 'last_seen': return fmtIsoShort(n.last_seen || '');
+        default: return '-';
+      }
+    }
+
+    function renderParityDashboard() {
+      const scopedNodes = (state.nodes || []).filter(n => {
+        if (rmmExt.orgScope === 'all') return true;
+        return String(nodeOrgInfo(n.node_id).orgId) === String(rmmExt.orgScope);
+      });
+      const counts = { all: scopedNodes.length, healthy: 0, attention: 0, unhealthy: 0, offline: 0, maintenance: 0 };
+      scopedNodes.forEach(n => { counts[classifyHealth(n)] = (counts[classifyHealth(n)] || 0) + 1; });
+      if ($('hc-all')) $('hc-all').textContent = counts.all;
+      if ($('hc-healthy')) $('hc-healthy').textContent = counts.healthy;
+      if ($('hc-attention')) $('hc-attention').textContent = counts.attention;
+      if ($('hc-unhealthy')) $('hc-unhealthy').textContent = counts.unhealthy;
+      if ($('hc-offline')) $('hc-offline').textContent = counts.offline;
+      if ($('hc-maint')) $('hc-maint').textContent = counts.maintenance;
+
+      const openTk = (rmmExt.tickets || []).filter(t => t.status === 'open' || t.status === 'in_progress').length;
+      const openDocs = (rmmExt.docs || []).filter(d => d.kind === 'checklist' && ((d.checklist_total || 0) > (d.checklist_done || 0))).length;
+      const activeJobs = (rmmExt.jobs || []).filter(j => j.enabled).length;
+      if ($('hc-tickets')) $('hc-tickets').textContent = openTk;
+      if ($('hc-docs')) $('hc-docs').textContent = openDocs;
+      if ($('hc-jobs')) $('hc-jobs').textContent = activeJobs;
+
+      document.querySelectorAll('#dash-health-strip [data-health-filter]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.healthFilter === rmmExt.healthFilter);
+      });
+
+      // Organizations health overview bar (System Dashboard mode)
+      const orgStrip = $('dash-orgs-strip');
+      if (orgStrip) {
+        const orgs = rmmExt.tenants.organizations || [];
+        if (rmmExt.orgScope === 'all' && orgs.length > 0) {
+          orgStrip.classList.remove('hidden');
+          orgStrip.innerHTML = orgs.map(o => {
+            const onodes = (state.nodes || []).filter(n => nodeOrgInfo(n.node_id).orgId === o.id);
+            const bad = onodes.filter(n => classifyHealth(n) === 'unhealthy' || classifyHealth(n) === 'offline').length;
+            const warn = onodes.filter(n => classifyHealth(n) === 'attention').length;
+            const dot = bad > 0 ? 'danger' : (warn > 0 ? 'warn' : 'ok');
+            return `<button type="button" class="org-pill-card" data-org-jump="${o.id}">
+              <span class="health-chip-dot ${dot}"></span>
+              <strong>${esc(o.name)}</strong>
+              <span class="mono" style="font-size:11.5px;color:var(--text-3);">${onodes.length} dev · ${bad} issue</span>
+            </button>`;
+          }).join('');
+          orgStrip.querySelectorAll('[data-org-jump]').forEach(b => {
+            b.onclick = () => {
+              rmmExt.orgScope = b.dataset.orgJump;
+              if ($('dash-org-scope')) $('dash-org-scope').value = rmmExt.orgScope;
+              renderParityDashboard();
+            };
+          });
+        } else {
+          orgStrip.classList.add('hidden');
+        }
+      }
+
+      // Toggle Cards vs Table layout
+      const cardsHost = $('dashboard-nodes');
+      const tableHost = $('dashboard-table-host');
+      document.querySelectorAll('#dash-layout-seg [data-layout]').forEach(b => {
+        b.setAttribute('aria-pressed', b.dataset.layout === rmmExt.layout ? 'true' : 'false');
+      });
+      if (cardsHost && tableHost) {
+        if (rmmExt.layout === 'table') {
+          cardsHost.classList.add('hidden');
+          tableHost.classList.remove('hidden');
+          const rows = getFilteredDashNodes();
+          const cols = ALL_DEV_COLS.filter(c => rmmExt.cols.includes(c.id));
+          tableHost.innerHTML = `<table class="data-table">
+            <thead><tr>${cols.map(c => `<th>${esc(c.label)}</th>`).join('')}<th style="text-align:right;">Actions</th></tr></thead>
+            <tbody>${rows.length ? rows.map(n => `<tr>
+              ${cols.map(c => {
+                if (c.id === 'hostname') return `<td><button type="button" class="dev-table-name" data-inspect-node="${esc(n.node_id)}">${esc(devCellVal(n, c.id))}</button></td>`;
+                if (c.id === 'health') return `<td>${healthBadgeHtml(classifyHealth(n))}</td>`;
+                return `<td class="${['ip','cpu','ram','disk','temp','patches','alerts','asset_tag','serial','last_seen'].includes(c.id) ? 'mono' : ''}">${esc(devCellVal(n, c.id))}</td>`;
+              }).join('')}
+              <td style="text-align:right;white-space:nowrap;">
+                <button type="button" class="btn btn-xs" data-inspect-node="${esc(n.node_id)}">Inspect</button>
+              </td>
+            </tr>`).join('') : `<tr><td colspan="${cols.length + 1}" style="color:var(--text-3);text-align:center;padding:24px;">No matching devices.</td></tr>`}</tbody>
+          </table>`;
+          tableHost.querySelectorAll('[data-inspect-node]').forEach(btn => {
+            btn.onclick = () => openDeviceInspector(btn.dataset.inspectNode);
+          });
+        } else {
+          tableHost.classList.add('hidden');
+          cardsHost.classList.remove('hidden');
+          // Inject quick "Inspect" action into each rendered node card if not already present
+          cardsHost.querySelectorAll('.node-card').forEach(card => {
+            const nid = card.dataset.nodeId || '';
+            if (!nid) return;
+            const actions = card.querySelector('.node-actions');
+            if (actions && !actions.querySelector('[data-inspect-node]')) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'btn btn-xs';
+              btn.dataset.inspectNode = nid;
+              btn.textContent = 'Inspect';
+              btn.onclick = (ev) => { ev.stopPropagation(); openDeviceInspector(nid); };
+              actions.appendChild(btn);
+            }
+            const oi = nodeOrgInfo(nid);
+            const hideByScope = rmmExt.orgScope !== 'all' && String(oi.orgId) !== String(rmmExt.orgScope);
+            const nodeObj = (state.nodes || []).find(x => x.node_id === nid);
+            const hideByHealth = nodeObj && rmmExt.healthFilter !== 'all' && classifyHealth(nodeObj) !== rmmExt.healthFilter;
+            const hideByOs = nodeObj && rmmExt.osFilter !== 'all' && !(nodeObj.os || '').toLowerCase().includes(rmmExt.osFilter);
+            card.style.display = (hideByScope || hideByHealth || hideByOs) ? 'none' : '';
+          });
+        }
+      }
+    }
+
+    // Bind Dashboard Parity Controls
+    if ($('dash-org-scope')) $('dash-org-scope').onchange = (e) => { rmmExt.orgScope = e.target.value; renderParityDashboard(); };
+    if ($('dash-os-filter')) $('dash-os-filter').onchange = (e) => { rmmExt.osFilter = e.target.value; renderParityDashboard(); };
+    document.querySelectorAll('#dash-health-strip [data-health-filter]').forEach(btn => {
+      btn.onclick = () => { rmmExt.healthFilter = btn.dataset.healthFilter; renderParityDashboard(); };
+    });
+    if ($('hc-jump-tickets')) $('hc-jump-tickets').onclick = () => switchView('rmm-tickets');
+    if ($('hc-jump-docs')) $('hc-jump-docs').onclick = () => switchView('rmm-docs');
+    if ($('hc-jump-jobs')) $('hc-jump-jobs').onclick = () => switchView('rmm-auto');
+    document.querySelectorAll('#dash-layout-seg [data-layout]').forEach(btn => {
+      btn.onclick = () => {
+        rmmExt.layout = btn.dataset.layout;
+        localStorage.setItem('mast_dash_layout', rmmExt.layout);
+        renderParityDashboard();
+      };
+    });
+    if ($('dash-cols-btn') && $('dash-cols-menu')) {
+      $('dash-cols-btn').onclick = (e) => {
+        e.stopPropagation();
+        renderColPicker();
+        $('dash-cols-menu').classList.toggle('hidden');
+      };
+      document.addEventListener('click', (e) => {
+        if (!$('dash-cols-menu').contains(e.target) && e.target !== $('dash-cols-btn')) $('dash-cols-menu').classList.add('hidden');
+      });
+    }
+    if ($('dash-export-csv')) {
+      $('dash-export-csv').onclick = () => {
+        const rows = getFilteredDashNodes();
+        const cols = ALL_DEV_COLS.filter(c => rmmExt.cols.includes(c.id));
+        exportCsvFile('mast-devices.csv', cols.map(c => c.label), rows.map(n => cols.map(c => devCellVal(n, c.id))));
+      };
+    }
+    if ($('dash-activity-csv')) {
+      $('dash-activity-csv').onclick = async () => {
+        const win = $('dash-activity-window') ? $('dash-activity-window').value : '7d';
+        const days = win === '24h' ? 1 : (win === '30d' ? 30 : 7);
+        const cutoff = Date.now() - days * 86400000;
+        const r = await api('/api/rmm/audit?limit=500');
+        const rows = ((r.ok && r.data && r.data.entries) || []).filter(e => {
+          const ts = Date.parse(e.created_at || '');
+          return !Number.isFinite(ts) || ts >= cutoff;
+        });
+        exportCsvFile(`mast-activity-${win}.csv`, ['Time', 'Actor', 'Role', 'Action', 'Target', 'Status'],
+          rows.map(e => [e.created_at, e.actor, e.actor_role, e.action, e.target_node, e.status]));
+      };
+    }
+
+    /* ---- Single-Device Inspector Modal ---- */
+    async function openDeviceInspector(nodeId, initialTab) {
+      if (!nodeId) return;
+      rmmExt.inspectorNode = nodeId;
+      rmmExt.inspectorTab = initialTab || 'overview';
+      const bd = $('device-inspector-backdrop');
+      if (bd) bd.classList.add('open');
+      await refreshParityContext();
+      renderDeviceInspector();
+    }
+
+    function closeDeviceInspector() {
+      const bd = $('device-inspector-backdrop');
+      if (bd) bd.classList.remove('open');
+    }
+    if ($('di-close-btn')) $('di-close-btn').onclick = closeDeviceInspector;
+    if ($('device-inspector-backdrop')) {
+      $('device-inspector-backdrop').onclick = (e) => { if (e.target === $('device-inspector-backdrop')) closeDeviceInspector(); };
+    }
+    document.querySelectorAll('#di-tabs [data-di-tab]').forEach(btn => {
+      btn.onclick = () => {
+        rmmExt.inspectorTab = btn.dataset.diTab;
+        renderDeviceInspector();
+      };
+    });
+
+    function renderDeviceInspector() {
+      const nid = rmmExt.inspectorNode;
+      const n = (state.nodes || []).find(x => x.node_id === nid) || { node_id: nid, hostname: nid, online: false };
+      const meta = rmmExt.meta[nid] || { notes: '', asset_tag: '', serial_number: '', purchase_date: '', warranty_end: '', asset_status: 'active', custom_fields: {}, in_maintenance: false };
+      const oi = nodeOrgInfo(nid);
+      if ($('di-title')) $('di-title').textContent = n.hostname || nid;
+      if ($('di-subtitle')) $('di-subtitle').textContent = `${nid} · ${n.ip || '-'} · ${oi.orgName} / ${oi.siteName}`;
+      if ($('di-status-pill')) {
+        $('di-status-pill').textContent = meta.in_maintenance ? 'Maintenance' : (n.online ? 'Online' : 'Offline');
+        $('di-status-pill').className = meta.in_maintenance ? 'pill-warn' : (n.online ? 'pill-ok' : 'pill-neutral');
+      }
+      document.querySelectorAll('#di-tabs [data-di-tab]').forEach(b => b.classList.toggle('active-tab', b.dataset.diTab === rmmExt.inspectorTab));
+
+      const body = $('di-body');
+      if (!body) return;
+      const t = rmmExt.inspectorTab;
+
+      if (t === 'overview') {
+        const ramPct = (Number(n.ram_total_gb) > 0) ? Math.round(100 * Number(n.ram_used_gb || 0) / Number(n.ram_total_gb)) : 0;
+        const diskPct = (Number(n.disk_total_gb) > 0) ? Math.round(100 * Number(n.disk_used_gb || 0) / Number(n.disk_total_gb)) : 0;
+        const oa = nodeOpenAlerts(nid);
+        body.innerHTML = `
+          <div class="inspector-grid">
+            <div class="kv-flat"><div class="kv-flat-label">OS</div><div class="kv-flat-val">${esc(n.os || '-')}</div></div>
+            <div class="kv-flat"><div class="kv-flat-label">Role</div><div class="kv-flat-val">${esc(n.role || 'node')}</div></div>
+            <div class="kv-flat"><div class="kv-flat-label">CPU</div><div class="kv-flat-val mono">${n.online ? Math.round(Number(n.cpu_percent) || 0) + '%' : '-'}</div></div>
+            <div class="kv-flat"><div class="kv-flat-label">RAM</div><div class="kv-flat-val mono">${n.online ? ramPct + '%' : '-'}</div></div>
+            <div class="kv-flat"><div class="kv-flat-label">Disk</div><div class="kv-flat-val mono">${n.online ? diskPct + '%' : '-'}</div></div>
+            <div class="kv-flat"><div class="kv-flat-label">Open Alerts</div><div class="kv-flat-val mono">${oa.length}</div></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+            <button type="button" class="btn btn-sm" id="di-go-dt">Remote Desktop</button>
+            <button type="button" class="btn btn-sm" id="di-go-con">Console</button>
+            <button type="button" class="btn btn-sm" id="di-go-files">Files</button>
+            <button type="button" class="btn btn-sm" id="di-act-patch">Scan Patches</button>
+            <button type="button" class="btn btn-sm" id="di-act-av">Check AV / Threats</button>
+          </div>
+          <div class="rmm-grid-2">
+            <div>
+              <div class="overline" style="margin-bottom:6px;">Maintenance Window</div>
+              <div style="font-size:12px;color:var(--text-3);margin-bottom:8px;">${meta.in_maintenance ? `Active until ${new Date((meta.maintenance_until_epoch || 0) * 1000).toLocaleString()} (${esc(meta.maintenance_reason || 'No reason')})` : 'Alerts active normally.'}</div>
+              <input id="di-maint-reason" class="input input-sm" style="margin-bottom:8px;" placeholder="Reason (e.g. Firmware upgrade)" value="${esc(meta.maintenance_reason || '')}">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm" data-di-maint="60">1h</button>
+                <button type="button" class="btn btn-sm" data-di-maint="240">4h</button>
+                <button type="button" class="btn btn-sm" data-di-maint="1440">24h</button>
+                <button type="button" class="btn btn-danger btn-sm" data-di-maint="0">End Maintenance</button>
+              </div>
+            </div>
+            <div>
+              <div class="overline" style="margin-bottom:6px;">Device Notes</div>
+              <textarea id="di-notes" class="textarea" rows="3" placeholder="Operational notes, rack location, owner...">${esc(meta.notes || '')}</textarea>
+              <button type="button" id="di-save-notes" class="btn btn-primary btn-sm" style="margin-top:6px;">Save Notes</button>
+            </div>
+          </div>`;
+        $('di-go-dt').onclick = () => { closeDeviceInspector(); if ($('dt-node')) $('dt-node').value = nid; switchView('desktop'); };
+        $('di-go-con').onclick = () => { closeDeviceInspector(); switchView('console'); };
+        $('di-go-files').onclick = () => { closeDeviceInspector(); state.files.nodeId = nid; switchView('files'); };
+        $('di-act-patch').onclick = async () => { await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'patch.scan', params: {} } }); toast('Patch scan dispatched', 'ok'); };
+        $('di-act-av').onclick = async () => { await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'security.av_status', params: {} } }); toast('AV posture check dispatched', 'ok'); };
+        body.querySelectorAll('[data-di-maint]').forEach(b => {
+          b.onclick = async () => {
+            const mins = Number(b.dataset.diMaint) || 0;
+            const r = await api('/api/rmm/node-meta/maintenance', { method: 'POST', body: { node_id: nid, duration_minutes: mins, reason: $('di-maint-reason').value } });
+            if (r.ok) { toast(mins > 0 ? `Maintenance enabled (${mins}m)` : 'Maintenance cleared', 'ok'); await refreshParityContext(); renderDeviceInspector(); }
+            else toast((r.data && r.data.error) || 'Failed', 'err');
+          };
+        });
+        $('di-save-notes').onclick = async () => {
+          const r = await api('/api/rmm/node-meta/save', { method: 'POST', body: { node_id: nid, notes: $('di-notes').value } });
+          if (r.ok) { toast('Notes saved', 'ok'); await refreshParityContext(); }
+          else toast('Failed to save notes', 'err');
+        };
+      } else if (t === 'details') {
+        const hw = (rmmExt.fleetInv.hardware_nodes || []).find(x => x.node_id === nid);
+        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span class="overline">Hardware, Network &amp; SMART Snapshot</span>
+          <button type="button" class="btn btn-sm" id="di-hw-refresh">Collect Live</button>
+        </div>
+        <pre class="rmm-pre" style="max-height:420px;overflow:auto;">${esc(hw ? JSON.stringify(hw.data, null, 2) : 'No cached hardware snapshot. Click Collect Live.')}</pre>`;
+        $('di-hw-refresh').onclick = async () => {
+          await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'inventory.hardware', params: {} } });
+          toast('Hardware scan dispatched', 'ok');
+          setTimeout(async () => { await refreshParityContext(); renderDeviceInspector(); }, 2500);
+        };
+      } else if (t === 'patching') {
+        const p = (rmmExt.fleetInv.patch_nodes || []).find(x => x.node_id === nid);
+        body.innerHTML = `<div style="display:flex;gap:8px;margin-bottom:10px;">
+          <button type="button" class="btn btn-primary btn-sm" id="di-p-scan">Scan Patches</button>
+          <button type="button" class="btn btn-sm" id="di-p-inst">Install Critical</button>
+        </div>
+        <pre class="rmm-pre" style="max-height:420px;overflow:auto;">${esc(p ? JSON.stringify(p.data, null, 2) : 'No cached patch scan for this device.')}</pre>`;
+        $('di-p-scan').onclick = async () => { await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'patch.scan', params: {} } }); toast('Patch scan dispatched', 'ok'); };
+        $('di-p-inst').onclick = async () => { await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'patch.install', params: { critical_only: true } } }); toast('Patch install queued (Policy Gate)', 'ok'); };
+      } else if (t === 'software') {
+        const items = (rmmExt.fleetInv.software_items || []).filter(x => x.node_id === nid);
+        body.innerHTML = `<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;">
+          <input id="di-sw-q" class="input input-sm" style="max-width:260px;" placeholder="Filter installed software...">
+          <button type="button" class="btn btn-sm" id="di-sw-scan">Collect Inventory</button>
+          <span class="mono" style="font-size:12px;color:var(--text-3);margin-left:auto;">${items.length} packages</span>
+        </div>
+        <div class="table-scroll" style="max-height:380px;"><table class="data-table"><thead><tr><th>Name</th><th>Version</th><th>Publisher</th></tr></thead><tbody id="di-sw-tb"></tbody></table></div>`;
+        const draw = () => {
+          const q = ($('di-sw-q').value || '').toLowerCase();
+          const f = items.filter(x => !q || (x.name || '').toLowerCase().includes(q) || (x.publisher || '').toLowerCase().includes(q));
+          $('di-sw-tb').innerHTML = f.length ? f.slice(0, 300).map(x => `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.version)}</td><td>${esc(x.publisher)}</td></tr>`).join('')
+            : '<tr><td colspan="3" style="text-align:center;color:var(--text-3);padding:18px;">No software inventory cached.</td></tr>';
+        };
+        $('di-sw-q').oninput = draw;
+        $('di-sw-scan').onclick = async () => { await api('/api/node/action', { method: 'POST', body: { node_id: nid, action: 'inventory.software', params: {} } }); toast('Software inventory dispatched', 'ok'); };
+        draw();
+      } else if (t === 'asset') {
+        body.innerHTML = `<div class="rmm-form-row" style="margin-bottom:10px;">
+          <div><label class="field-label">Asset Tag</label><input id="di-a-tag" class="input input-sm mono" value="${esc(meta.asset_tag || '')}"></div>
+          <div><label class="field-label">Serial Number</label><input id="di-a-ser" class="input input-sm mono" value="${esc(meta.serial_number || '')}"></div>
+          <div><label class="field-label">Status</label><select id="di-a-stat" class="select select-sm">
+            <option value="active"${meta.asset_status === 'active' ? ' selected' : ''}>Active</option>
+            <option value="spare"${meta.asset_status === 'spare' ? ' selected' : ''}>Spare</option>
+            <option value="retired"${meta.asset_status === 'retired' ? ' selected' : ''}>Retired</option>
+          </select></div>
+        </div>
+        <div class="rmm-form-row" style="margin-bottom:10px;">
+          <div><label class="field-label">Purchase Date</label><input id="di-a-buy" type="date" class="input input-sm" value="${esc(meta.purchase_date || '')}"></div>
+          <div><label class="field-label">Warranty End</label><input id="di-a-war" type="date" class="input input-sm" value="${esc(meta.warranty_end || '')}"></div>
+        </div>
+        <label class="field-label">Custom Fields (JSON)</label>
+        <textarea id="di-a-cf" class="textarea mono" rows="6">${esc(JSON.stringify(meta.custom_fields || {}, null, 2))}</textarea>
+        <button type="button" id="di-a-save" class="btn btn-primary btn-sm" style="margin-top:10px;">Save Asset &amp; Custom Fields</button>`;
+        $('di-a-save').onclick = async () => {
+          let cf = {};
+          try { cf = JSON.parse($('di-a-cf').value || '{}'); } catch (_) { toast('Invalid JSON in Custom Fields', 'err'); return; }
+          const r = await api('/api/rmm/node-meta/save', {
+            method: 'POST',
+            body: {
+              node_id: nid,
+              asset_tag: $('di-a-tag').value,
+              serial_number: $('di-a-ser').value,
+              asset_status: $('di-a-stat').value,
+              purchase_date: $('di-a-buy').value,
+              warranty_end: $('di-a-war').value,
+              custom_fields: cf
+            }
+          });
+          if (r.ok) { toast('Asset fields saved', 'ok'); await refreshParityContext(); }
+          else toast('Save failed', 'err');
+        };
+      } else if (t === 'backup') {
+        body.innerHTML = '<div style="color:var(--text-3);padding:12px;">Loading backup jobs &amp; snapshots...</div>';
+        Promise.all([api('/api/rmm/backups/jobs'), api('/api/rmm/backups/runs?limit=100')]).then(([jr, rr]) => {
+          const jobs = ((jr.ok && jr.data && jr.data.jobs) || []).filter(j => j.node_id === nid);
+          const runs = ((rr.ok && rr.data && rr.data.runs) || []).filter(x => x.node_id === nid);
+          body.innerHTML = `<div class="overline" style="margin-bottom:8px;">Backup Jobs (${jobs.length})</div>
+            <table class="data-table" style="margin-bottom:14px;"><thead><tr><th>Job</th><th>Schedule</th><th>Last Status</th></tr></thead>
+            <tbody>${jobs.length ? jobs.map(j => `<tr><td>${esc(j.name)}</td><td class="mono">${esc(j.schedule_expr)}</td><td>${esc(j.last_status || '-')}</td></tr>`).join('') : '<tr><td colspan="3" style="color:var(--text-3);">No backup jobs assigned.</td></tr>'}</tbody></table>
+            <div class="overline" style="margin-bottom:8px;">Recent Snapshots (${runs.length})</div>
+            <table class="data-table"><thead><tr><th>Snapshot</th><th>Status</th><th>SHA-256</th></tr></thead>
+            <tbody>${runs.length ? runs.map(x => `<tr><td class="mono">${esc(x.snapshot_id)}</td><td>${esc(x.status)}</td><td class="mono">${esc((x.sha256 || '').slice(0, 16))}</td></tr>`).join('') : '<tr><td colspan="3" style="color:var(--text-3);">No snapshots recorded.</td></tr>'}</tbody></table>`;
+        });
+      } else if (t === 'tickets') {
+        const tks = (rmmExt.tickets || []).filter(x => x.node_id === nid);
+        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span class="overline">Linked Tickets (${tks.length})</span>
+          <button type="button" class="btn btn-primary btn-sm" id="di-tk-new">Open Tickets View</button>
+        </div>
+        <table class="data-table"><thead><tr><th>ID</th><th>Title</th><th>Priority</th><th>Status</th><th>SLA</th></tr></thead>
+        <tbody>${tks.length ? tks.map(x => { const sla = computeTicketSla(x); return `<tr><td class="mono">#${x.id}</td><td>${esc(x.title)}</td><td>${esc(x.priority)}</td><td>${esc(x.status)}</td><td><span class="sla-badge ${sla.cls}">${sla.label}</span></td></tr>`; }).join('') : '<tr><td colspan="5" style="color:var(--text-3);">No tickets linked to this device.</td></tr>'}</tbody></table>`;
+        $('di-tk-new').onclick = () => { closeDeviceInspector(); switchView('rmm-tickets'); };
+      } else if (t === 'activity') {
+        body.innerHTML = `<div class="overline" style="margin-bottom:6px;">Assignment</div>
+          <div style="font-size:13px;color:var(--text-2);margin-bottom:12px;">Org: <strong>${esc(oi.orgName)}</strong> · Client: <strong>${esc(oi.clientName)}</strong> · Site: <strong>${esc(oi.siteName)}</strong> · Group: <strong>${esc(oi.groupName)}</strong></div>
+          <div class="overline" style="margin-bottom:6px;">Recent Events</div>
+          <div id="di-ev-host" style="color:var(--text-3);">Loading events...</div>`;
+        api('/api/rmm/events?limit=80&node_id=' + encodeURIComponent(nid)).then(r => {
+          const evs = (r.ok && r.data && r.data.events) || [];
+          const h = $('di-ev-host');
+          if (!h) return;
+          h.innerHTML = `<table class="data-table"><thead><tr><th>Time</th><th>Severity</th><th>Event</th></tr></thead>
+            <tbody>${evs.length ? evs.map(e => `<tr><td class="mono">${esc(fmtIsoShort(e.created_at))}</td><td>${esc(e.severity)}</td><td>${esc(e.title)}</td></tr>`).join('') : '<tr><td colspan="3" style="color:var(--text-3);">No events found.</td></tr>'}</tbody></table>`;
+        });
+      }
+    }
+
+    /* ---- Patch Subtabs: Fleet Software Inventory & Threats/AV Posture ---- */
+    async function loadFleetInventoryView() {
+      const r = await api('/api/rmm/inventory/fleet');
+      if (r.ok && r.data) rmmExt.fleetInv = r.data;
+      const swSel = $('inv-sw-node');
+      if (swSel) {
+        const nodes = [...new Set((rmmExt.fleetInv.software_items || []).map(x => x.node_id))].sort();
+        const cur = swSel.value || 'all';
+        swSel.innerHTML = '<option value="all">All Nodes</option>' + nodes.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+        swSel.value = [...swSel.options].some(o => o.value === cur) ? cur : 'all';
+      }
+      renderSoftwareInventory();
+      renderThreatsAvPosture();
+    }
+
+    function renderSoftwareInventory() {
+      const tb = $('inv-sw-tbody');
+      if (!tb) return;
+      const q = ($('inv-sw-search') ? $('inv-sw-search').value : '').toLowerCase();
+      const nf = ($('inv-sw-node') ? $('inv-sw-node').value : 'all');
+      const rows = (rmmExt.fleetInv.software_items || []).filter(x => {
+        if (nf !== 'all' && x.node_id !== nf) return false;
+        if (q && ![x.name, x.publisher, x.version, x.node_id].join(' ').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if ($('inv-sw-count')) $('inv-sw-count').textContent = `${rows.length} entries`;
+      tb.innerHTML = rows.length ? rows.slice(0, 500).map(x =>
+        `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.version)}</td><td>${esc(x.publisher)}</td><td class="mono">${esc(x.node_id)}</td><td>${esc(x.source || '-')}</td><td class="mono">${esc(fmtIsoShort(x.collected_at))}</td></tr>`
+      ).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-3);padding:24px;">No software inventory snapshots yet. Run "Software Inventory" from Patch Compliance.</td></tr>';
+    }
+
+    function renderThreatsAvPosture() {
+      const tb = $('inv-av-tbody');
+      if (!tb) return;
+      const rows = rmmExt.fleetInv.av_posture || [];
+      tb.innerHTML = rows.length ? rows.map(r => {
+        const d = r.data || {};
+        const engine = d.product || d.engine || d.antivirus || 'OS Security';
+        const rt = d.realtime_enabled !== undefined ? (d.realtime_enabled ? 'Enabled' : 'Disabled') : (d.status || '-');
+        const sig = d.signature_updated || d.definitions_date || d.signature_version || '-';
+        const threats = Array.isArray(d.threats) ? d.threats.length : (d.active_threats || d.threat_count || 0);
+        return `<tr><td class="mono">${esc(r.node_id)}</td><td>${esc(engine)}</td><td>${esc(rt)}</td><td class="mono">${esc(sig)}</td><td><span class="sla-badge ${threats > 0 ? 'danger' : 'ok'}">${threats > 0 ? threats + ' threat(s)' : 'Clean'}</span></td><td class="mono">${esc(fmtIsoShort(r.collected_at))}</td></tr>`;
+      }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-3);padding:24px;">No AV / EDR posture snapshots yet. Run "AV / EDR Posture" from Patch Compliance.</td></tr>';
+    }
+
+    document.querySelectorAll('#rmm-patch-subtabs [data-patch-tab]').forEach(btn => {
+      btn.onclick = () => {
+        const tab = btn.dataset.patchTab;
+        document.querySelectorAll('#rmm-patch-subtabs [data-patch-tab]').forEach(b => b.classList.toggle('active-tab', b === btn));
+        ['patches', 'software', 'threats'].forEach(k => {
+          const p = $('rmm-patch-panel-' + k);
+          if (p) p.classList.toggle('active', k === tab);
+        });
+        if (tab === 'software' || tab === 'threats') loadFleetInventoryView();
+      };
+    });
+    if ($('inv-sw-search')) $('inv-sw-search').oninput = renderSoftwareInventory;
+    if ($('inv-sw-node')) $('inv-sw-node').onchange = renderSoftwareInventory;
+    if ($('inv-sw-refresh')) $('inv-sw-refresh').onclick = loadFleetInventoryView;
+    if ($('inv-av-refresh')) $('inv-av-refresh').onclick = loadFleetInventoryView;
+    if ($('inv-sw-csv')) $('inv-sw-csv').onclick = () => exportCsvFile('mast-software-inventory.csv', ['Software', 'Version', 'Publisher', 'Node', 'Source', 'Collected'], (rmmExt.fleetInv.software_items || []).map(x => [x.name, x.version, x.publisher, x.node_id, x.source, x.collected_at]));
+    if ($('inv-av-csv')) $('inv-av-csv').onclick = () => exportCsvFile('mast-av-threats.csv', ['Node', 'Collected', 'Data'], (rmmExt.fleetInv.av_posture || []).map(x => [x.node_id, x.collected_at, JSON.stringify(x.data || {})]));
+
+    /* ---- Ticket SLA Badges, Unassigned Filter & CSV Export ---- */
+    function enhanceTicketQueue() {
+      const host = $('tk-list-host');
+      if (!host) return;
+      const onlyUnassigned = !!($('tk-filter-unassigned') && $('tk-filter-unassigned').checked);
+      host.querySelectorAll('[data-ticket-id]').forEach(row => {
+        const tid = Number(row.dataset.ticketId || 0);
+        const t = (rmmExt.tickets || []).find(x => x.id === tid);
+        if (!t) return;
+        if (onlyUnassigned && t.assignee && String(t.assignee).trim() !== '') {
+          row.style.display = 'none';
+        } else {
+          row.style.display = '';
+        }
+        if (!row.querySelector('.sla-badge')) {
+          const sla = computeTicketSla(t);
+          const span = document.createElement('span');
+          span.className = 'sla-badge ' + sla.cls;
+          span.style.marginLeft = '6px';
+          span.textContent = sla.label;
+          row.appendChild(span);
+        }
+      });
+    }
+    if ($('tk-filter-unassigned')) $('tk-filter-unassigned').onchange = enhanceTicketQueue;
+    if ($('tk-export-csv')) {
+      $('tk-export-csv').onclick = () => {
+        exportCsvFile('mast-tickets.csv', ['ID', 'Title', 'Node', 'Priority', 'Status', 'Assignee', 'SLA', 'Created'],
+          (rmmExt.tickets || []).map(t => [t.id, t.title, t.node_id, t.priority, t.status, t.assignee || '', computeTicketSla(t).label, t.created_at]));
+      };
+    }
+
+    /* ---- Audit Chain Timeframe / Category Filter & CSV Export ---- */
+    async function loadFilteredAuditCsv() {
+      const win = $('rmm-audit-window') ? $('rmm-audit-window').value : '90d';
+      const cat = $('rmm-audit-cat') ? $('rmm-audit-cat').value : 'all';
+      const days = win === '24h' ? 1 : (win === '7d' ? 7 : (win === '30d' ? 30 : 90));
+      const cutoff = Date.now() - days * 86400000;
+      const r = await api('/api/rmm/audit?limit=1000');
+      const rows = ((r.ok && r.data && r.data.entries) || []).filter(e => {
+        const ts = Date.parse(e.created_at || '');
+        if (Number.isFinite(ts) && ts < cutoff) return false;
+        const a = String(e.action || '').toLowerCase();
+        if (cat === 'auth') return a.includes('auth') || a.includes('login') || a.includes('user') || a.includes('key');
+        if (cat === 'action') return a.includes('action') || a.includes('shell') || a.includes('power');
+        if (cat === 'policy') return a.includes('policy') || a.includes('settings') || a.includes('tenant');
+        if (cat === 'patch') return a.includes('patch') || a.includes('software');
+        if (cat === 'maintenance') return a.includes('maintenance');
+        if (cat === 'vault') return a.includes('docs') || a.includes('vault');
+        return true;
+      });
+      return rows;
+    }
+    if ($('rmm-audit-csv')) {
+      $('rmm-audit-csv').onclick = async () => {
+        const rows = await loadFilteredAuditCsv();
+        exportCsvFile('mast-audit-chain.csv', ['Seq', 'Time', 'Actor', 'Role', 'Action', 'Target', 'Status', 'Hash'],
+          rows.map(e => [e.id, e.created_at, e.actor, e.actor_role, e.action, e.target_node, e.status, e.entry_hash]));
+      };
+    }
+
+    /* ---- Documentation, Checklists & TOTP Vault View ---- */
+    async function loadDocsView() {
+      const r = await api('/api/rmm/docs');
+      if (r.ok && r.data) rmmExt.docs = r.data.docs || [];
+      renderDocsKb();
+      renderDocsChecklists();
+      populateNodeSelect($('vault-ed-node'), '', true);
+      await loadVaultItems(0);
+    }
+    window.__mastLoadDocsView = loadDocsView;
+
+    function renderDocsKb() {
+      const host = $('docs-kb-list');
+      if (!host) return;
+      const q = ($('docs-kb-search') ? $('docs-kb-search').value : '').toLowerCase();
+      const kf = ($('docs-kb-kind-filter') ? $('docs-kb-kind-filter').value : 'all');
+      const items = (rmmExt.docs || []).filter(d => {
+        if (d.kind === 'checklist') return false;
+        if (kf !== 'all' && d.kind !== kf) return false;
+        if (q && ![d.title, d.category, d.content_md].join(' ').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      host.innerHTML = items.length ? items.map(d =>
+        `<div style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;" data-doc-pick="${d.id}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="font-size:13.5px;">${esc(d.title)}</strong>
+            <span class="pill-neutral" style="font-size:10px;">${esc(d.kind)}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-3);margin-top:2px;">${esc(d.category)} · ${esc(fmtIsoShort(d.updated_at))}</div>
+        </div>`
+      ).join('') : '<div style="padding:20px;color:var(--text-3);text-align:center;">No documents yet. Click + New Doc to create one.</div>';
+      host.querySelectorAll('[data-doc-pick]').forEach(el => {
+        el.onclick = () => {
+          const d = (rmmExt.docs || []).find(x => x.id === Number(el.dataset.docPick));
+          if (!d) return;
+          $('docs-ed-id').value = d.id;
+          $('docs-ed-title').value = d.title || '';
+          $('docs-ed-kind').value = d.kind || 'article';
+          $('docs-ed-cat').value = d.category || 'General';
+          $('docs-ed-content').value = d.content_md || '';
+          $('docs-ed-delete').classList.remove('hidden');
+        };
+      });
+    }
+
+    function renderDocsChecklists() {
+      const host = $('docs-chk-host');
+      if (!host) return;
+      const lists = (rmmExt.docs || []).filter(d => d.kind === 'checklist');
+      const today = new Date().toISOString().slice(0, 10);
+      host.innerHTML = lists.length ? lists.map(d => {
+        const items = Array.isArray(d.checklist) ? d.checklist : [];
+        const total = items.length;
+        const done = items.filter(i => i.done).length;
+        const pct = total ? Math.round((done / total) * 100) : 0;
+        return `<div class="card" data-chk-doc="${d.id}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div>
+              <strong>${esc(d.title)}</strong>
+              <span style="font-size:11.5px;color:var(--text-3);margin-left:8px;">${done}/${total} (${pct}%)${d.checklist_overdue > 0 ? ` · <span style="color:#e5533d;">${d.checklist_overdue} overdue</span>` : ''}</span>
+            </div>
+            <button type="button" class="btn btn-xs btn-danger" data-chk-del="${d.id}">Delete</button>
+          </div>
+          <div class="chk-progress-bar"><div class="chk-progress-fill" style="width:${pct}%;"></div></div>
+          <div style="margin-top:10px;">
+            ${items.map((it, idx) => {
+              const over = !it.done && it.due_at && it.due_at.slice(0, 10) < today;
+              return `<div class="chk-item-row${over ? ' overdue' : ''}">
+                <input type="checkbox" data-chk-toggle="${idx}"${it.done ? ' checked' : ''} style="accent-color:var(--cream);">
+                <span style="flex:1;${it.done ? 'text-decoration:line-through;color:var(--text-3);' : ''}">${esc(it.text)}</span>
+                ${it.due_at ? `<span class="mono" style="font-size:11px;color:${over ? '#e5533d' : 'var(--text-3)'};">${esc(it.due_at)}</span>` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+          <div style="display:flex;gap:6px;margin-top:10px;">
+            <input class="input input-sm" data-chk-add-text placeholder="Add checklist step...">
+            <input type="date" class="input input-sm" style="width:140px;" data-chk-add-due>
+            <button type="button" class="btn btn-sm" data-chk-add-btn="${d.id}">Add</button>
+          </div>
+        </div>`;
+      }).join('') : '<div class="card" style="color:var(--text-3);">No checklists yet. Click + New Checklist to create one.</div>';
+
+      host.querySelectorAll('[data-chk-del]').forEach(btn => {
+        btn.onclick = async () => {
+          await api('/api/rmm/docs/delete', { method: 'POST', body: { id: Number(btn.dataset.chkDel) } });
+          await loadDocsView();
+        };
+      });
+      host.querySelectorAll('[data-chk-doc]').forEach(card => {
+        const did = Number(card.dataset.chkDoc);
+        card.querySelectorAll('[data-chk-toggle]').forEach(cb => {
+          cb.onchange = async () => {
+            const d = (rmmExt.docs || []).find(x => x.id === did);
+            if (!d) return;
+            const arr = (d.checklist || []).map((it, i) => i === Number(cb.dataset.chkToggle) ? Object.assign({}, it, { done: cb.checked }) : it);
+            await api('/api/rmm/docs/save', { method: 'POST', body: { id: d.id, org_id: d.org_id, kind: 'checklist', title: d.title, category: d.category, content_md: d.content_md, checklist: arr } });
+            await loadDocsView();
+          };
+        });
+        const addBtn = card.querySelector('[data-chk-add-btn]');
+        if (addBtn) addBtn.onclick = async () => {
+          const d = (rmmExt.docs || []).find(x => x.id === did);
+          const txt = card.querySelector('[data-chk-add-text]').value.trim();
+          const due = card.querySelector('[data-chk-add-due]').value;
+          if (!d || !txt) return;
+          const arr = (d.checklist || []).concat([{ text: txt, done: false, due_at: due }]);
+          await api('/api/rmm/docs/save', { method: 'POST', body: { id: d.id, org_id: d.org_id, kind: 'checklist', title: d.title, category: d.category, content_md: d.content_md, checklist: arr } });
+          await loadDocsView();
+        };
+      });
+    }
+
+    async function loadVaultItems(revealId) {
+      const url = revealId > 0 ? `/api/rmm/vault?reveal_id=${revealId}` : '/api/rmm/vault';
+      const r = await api(url);
+      const tb = $('vault-tbody');
+      if (!r.ok) {
+        if (tb) tb.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-3);padding:20px;">${esc((r.data && r.data.error) || 'Admin or Technician role required')}</td></tr>`;
+        return;
+      }
+      rmmExt.vault = (r.data && r.data.items) || [];
+      renderVaultTable(revealId);
+    }
+
+    function renderVaultTable(revealId) {
+      const tb = $('vault-tbody');
+      if (!tb) return;
+      const q = ($('vault-search') ? $('vault-search').value : '').toLowerCase();
+      const rows = (rmmExt.vault || []).filter(v => !q || [v.title, v.username, v.node_id, v.notes].join(' ').toLowerCase().includes(q));
+      tb.innerHTML = rows.length ? rows.map(v => {
+        const revealed = revealId > 0 && v.id === revealId;
+        const totpHtml = v.has_totp
+          ? `<span class="totp-box"><span>${esc(v.totp_code || '------')}</span><span class="totp-rem">${v.totp_remaining_sec || 0}s</span></span> <button type="button" class="btn btn-xs" data-v-copy-totp="${esc(v.totp_code || '')}">Copy</button>`
+          : '<span style="color:var(--text-3);">-</span>';
+        return `<tr>
+          <td><strong>${esc(v.title)}</strong>${v.notes ? `<div style="font-size:11px;color:var(--text-3);">${esc(v.notes)}</div>` : ''}</td>
+          <td class="mono">${esc(v.node_id || '-')}</td>
+          <td class="mono">${esc(v.username || '-')}</td>
+          <td class="mono">${esc(v.secret || '-')} ${v.has_secret ? `<button type="button" class="btn btn-xs" data-v-reveal="${v.id}">${revealed ? 'Hide' : 'Reveal'}</button>` : ''}</td>
+          <td>${totpHtml}</td>
+          <td style="text-align:right;white-space:nowrap;">
+            <button type="button" class="btn btn-xs" data-v-edit="${v.id}">Edit</button>
+            <button type="button" class="btn btn-xs btn-danger" data-v-del="${v.id}">Delete</button>
+          </td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="6" style="text-align:center;color:var(--text-3);padding:20px;">Vault is empty.</td></tr>';
+
+      tb.querySelectorAll('[data-v-reveal]').forEach(b => {
+        b.onclick = () => {
+          const vid = Number(b.dataset.vReveal);
+          loadVaultItems(revealId === vid ? 0 : vid);
+        };
+      });
+      tb.querySelectorAll('[data-v-copy-totp]').forEach(b => {
+        b.onclick = () => {
+          navigator.clipboard?.writeText(b.dataset.vCopyTotp || '');
+          toast('TOTP copied', 'ok');
+        };
+      });
+      tb.querySelectorAll('[data-v-edit]').forEach(b => {
+        b.onclick = () => {
+          const v = (rmmExt.vault || []).find(x => x.id === Number(b.dataset.vEdit));
+          if (!v) return;
+          $('vault-ed-id').value = v.id;
+          $('vault-ed-title').value = v.title || '';
+          $('vault-ed-user').value = v.username || '';
+          $('vault-ed-node').value = v.node_id || '';
+          $('vault-ed-notes').value = v.notes || '';
+          $('vault-ed-secret').value = '';
+          $('vault-ed-totp').value = '';
+        };
+      });
+      tb.querySelectorAll('[data-v-del]').forEach(b => {
+        b.onclick = async () => {
+          await api('/api/rmm/vault/delete', { method: 'POST', body: { id: Number(b.dataset.vDel) } });
+          await loadVaultItems(0);
+        };
+      });
+    }
+
+    document.querySelectorAll('#rmm-docs-tabs [data-docs-tab]').forEach(btn => {
+      btn.onclick = () => {
+        const tab = btn.dataset.docsTab;
+        document.querySelectorAll('#rmm-docs-tabs [data-docs-tab]').forEach(b => b.classList.toggle('active-tab', b === btn));
+        ['kb', 'checklists', 'vault'].forEach(k => {
+          const p = $('rmm-docs-panel-' + k);
+          if (p) p.classList.toggle('active', k === tab);
+        });
+        if (rmmExt.vaultTimer) { clearInterval(rmmExt.vaultTimer); rmmExt.vaultTimer = null; }
+        if (tab === 'vault') {
+          loadVaultItems(0);
+          rmmExt.vaultTimer = setInterval(() => {
+            if (state.activeView === 'rmm-docs') loadVaultItems(0);
+            else { clearInterval(rmmExt.vaultTimer); rmmExt.vaultTimer = null; }
+          }, 5000);
+        }
+      };
+    });
+    if ($('docs-kb-search')) $('docs-kb-search').oninput = renderDocsKb;
+    if ($('docs-kb-kind-filter')) $('docs-kb-kind-filter').onchange = renderDocsKb;
+    if ($('docs-kb-refresh')) $('docs-kb-refresh').onclick = loadDocsView;
+    if ($('docs-chk-refresh')) $('docs-chk-refresh').onclick = loadDocsView;
+    if ($('vault-search')) $('vault-search').oninput = () => renderVaultTable(0);
+    if ($('vault-refresh')) $('vault-refresh').onclick = () => loadVaultItems(0);
+    if ($('docs-kb-new')) $('docs-kb-new').onclick = () => {
+      $('docs-ed-id').value = '0';
+      $('docs-ed-title').value = '';
+      $('docs-ed-kind').value = 'article';
+      $('docs-ed-cat').value = 'General';
+      $('docs-ed-content').value = '';
+      $('docs-ed-delete').classList.add('hidden');
+    };
+    if ($('docs-ed-save')) $('docs-ed-save').onclick = async () => {
+      const title = $('docs-ed-title').value.trim();
+      if (!title) { toast('Title required', 'err'); return; }
+      const r = await api('/api/rmm/docs/save', {
+        method: 'POST',
+        body: { id: Number($('docs-ed-id').value || 0), org_id: 1, kind: $('docs-ed-kind').value, title, category: $('docs-ed-cat').value.trim() || 'General', content_md: $('docs-ed-content').value }
+      });
+      if (r.ok) { toast('Document saved', 'ok'); $('docs-ed-id').value = r.data.id || 0; $('docs-ed-delete').classList.remove('hidden'); await loadDocsView(); }
+      else toast((r.data && r.data.error) || 'Failed', 'err');
+    };
+    if ($('docs-ed-delete')) $('docs-ed-delete').onclick = async () => {
+      const id = Number($('docs-ed-id').value || 0);
+      if (!id) return;
+      await api('/api/rmm/docs/delete', { method: 'POST', body: { id } });
+      $('docs-kb-new').click();
+      await loadDocsView();
+    };
+    if ($('docs-chk-new')) $('docs-chk-new').onclick = async () => {
+      const title = prompt('New checklist title:', 'Server Onboarding Checklist');
+      if (!title || !title.trim()) return;
+      await api('/api/rmm/docs/save', { method: 'POST', body: { org_id: 1, kind: 'checklist', title: title.trim(), category: 'Operations', checklist: [{ text: 'Verify mTLS enrollment', done: false, due_at: '' }] } });
+      await loadDocsView();
+    };
+    if ($('vault-ed-clear')) $('vault-ed-clear').onclick = () => {
+      ['vault-ed-id','vault-ed-title','vault-ed-user','vault-ed-secret','vault-ed-totp','vault-ed-notes'].forEach(id => { $(id).value = id === 'vault-ed-id' ? '0' : ''; });
+    };
+    if ($('vault-ed-save')) $('vault-ed-save').onclick = async () => {
+      const title = $('vault-ed-title').value.trim();
+      if (!title) { toast('Title required', 'err'); return; }
+      const r = await api('/api/rmm/vault/save', {
+        method: 'POST',
+        body: {
+          id: Number($('vault-ed-id').value || 0),
+          org_id: 1,
+          node_id: $('vault-ed-node').value || '',
+          title,
+          username: $('vault-ed-user').value.trim(),
+          secret: $('vault-ed-secret').value,
+          totp_secret: $('vault-ed-totp').value.trim(),
+          notes: $('vault-ed-notes').value.trim()
+        }
+      });
+      if (r.ok) { toast('Vault entry saved', 'ok'); $('vault-ed-clear').click(); await loadVaultItems(0); }
+      else toast((r.data && r.data.error) || 'Failed', 'err');
+    };
+
+    /* ---- Reports & Custom Data Table Builder ---- */
+    async function loadReportsView() {
+      await refreshParityContext();
+      const [br, ar, pr] = await Promise.all([
+        api('/api/rmm/backups/runs?limit=200'),
+        api('/api/rmm/audit?limit=500'),
+        api('/api/rmm/patches/summary')
+      ]);
+      rmmExt.backupRuns = (br.ok && br.data && br.data.runs) || [];
+      rmmExt.auditEntries = (ar.ok && ar.data && ar.data.entries) || [];
+      rmmExt.patchMatrix = (pr.ok && pr.data && (pr.data.nodes || pr.data.matrix)) || [];
+      renderSummaryReport();
+    }
+    window.__mastLoadReportsView = loadReportsView;
+
+    function renderSummaryReport() {
+      const sheet = $('rep-summary-sheet');
+      if (!sheet) return;
+      const tpl = ($('rep-template') ? $('rep-template').value : 'executive');
+      const scope = ($('rep-org-scope') ? $('rep-org-scope').value : 'all');
+      const nodes = (state.nodes || []).filter(n => scope === 'all' || String(nodeOrgInfo(n.node_id).orgId) === String(scope));
+      const online = nodes.filter(n => n.online).length;
+      const healthy = nodes.filter(n => classifyHealth(n) === 'healthy').length;
+      const openAlerts = (rmmExt.alerts || []).filter(a => a.status === 'open').length;
+      const openTk = (rmmExt.tickets || []).filter(t => t.status === 'open' || t.status === 'in_progress');
+      const resolvedTk = (rmmExt.tickets || []).filter(t => t.status === 'resolved' || t.status === 'closed');
+      const breachedTk = openTk.filter(t => computeTicketSla(t).cls === 'danger');
+      const okRuns = (rmmExt.backupRuns || []).filter(r => r.status === 'ok' || r.status === 'success').length;
+      const generated = new Date().toLocaleString();
+
+      let title = 'Executive Summary';
+      let kpis = [];
+      let headers = [];
+      let rows = [];
+
+      if (tpl === 'executive') {
+        title = 'Executive Summary';
+        kpis = [['Fleet Availability', `${online} / ${nodes.length}`], ['Healthy Score', `${nodes.length ? Math.round((healthy / nodes.length) * 100) : 0}%`], ['Open Alerts', openAlerts], ['Open Tickets', openTk.length]];
+        headers = ['Hostname', 'Organization', 'Status', 'Health', 'CPU %', 'Open Alerts', 'Pending Patches'];
+        rows = nodes.map(n => [n.hostname || n.node_id, nodeOrgInfo(n.node_id).orgName, n.online ? 'Online' : 'Offline', classifyHealth(n), Math.round(Number(n.cpu_percent) || 0), nodeOpenAlerts(n.node_id).length, nodePendingPatches(n.node_id)]);
+      } else if (tpl === 'management') {
+        title = 'Management Summary';
+        kpis = [['Devices', nodes.length], ['Software Entries', (rmmExt.fleetInv.software_items || []).length], ['AV Scanned Nodes', (rmmExt.fleetInv.av_posture || []).length], ['Pending Patches', nodes.reduce((s, n) => s + nodePendingPatches(n.node_id), 0)]];
+        headers = ['Hostname', 'OS', 'IP', 'CPU %', 'RAM %', 'Disk %', 'Asset Tag', 'Serial'];
+        rows = nodes.map(n => {
+          const m = rmmExt.meta[n.node_id] || {};
+          return [n.hostname || n.node_id, n.os || '-', n.ip || '-', devCellVal(n, 'cpu'), devCellVal(n, 'ram'), devCellVal(n, 'disk'), m.asset_tag || '-', m.serial_number || '-'];
+        });
+      } else if (tpl === 'tickets') {
+        title = 'Ticketing & SLA Summary';
+        kpis = [['Open / Active', openTk.length], ['SLA Breached', breachedTk.length], ['Resolved / Closed', resolvedTk.length], ['Total Tickets', (rmmExt.tickets || []).length]];
+        headers = ['ID', 'Title', 'Node', 'Priority', 'Status', 'Assignee', 'SLA'];
+        rows = (rmmExt.tickets || []).map(t => ['#' + t.id, t.title, t.node_id || '-', t.priority, t.status, t.assignee || 'Unassigned', computeTicketSla(t).label]);
+      } else {
+        title = 'Backup Summary';
+        kpis = [['Total Runs', (rmmExt.backupRuns || []).length], ['Verified OK', okRuns], ['Failed / Warn', (rmmExt.backupRuns || []).length - okRuns], ['Success Rate', `${(rmmExt.backupRuns || []).length ? Math.round((okRuns / rmmExt.backupRuns.length) * 100) : 0}%`]];
+        headers = ['Snapshot', 'Job', 'Node', 'Status', 'Files', 'SHA-256', 'Ran At'];
+        rows = (rmmExt.backupRuns || []).map(r => [r.snapshot_id, r.job_name, r.node_id, r.status, r.files_count, (r.sha256 || '').slice(0, 16), fmtIsoShort(r.ran_at)]);
+      }
+
+      rmmExt.lastReportName = `mast-${tpl}-report.csv`;
+      rmmExt.lastReportHeaders = headers;
+      rmmExt.lastReportRows = rows;
+
+      sheet.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--border);padding-bottom:10px;">
+          <div>
+            <h3 style="font-size:18px;font-weight:600;margin:0;">Mast Operation Mesh — ${esc(title)}</h3>
+            <div style="font-size:12px;color:var(--text-3);margin-top:3px;">Generated ${esc(generated)}</div>
+          </div>
+          <span class="mono" style="font-size:11.5px;color:var(--text-3);">V7.0.0 Self-Hosted</span>
+        </div>
+        <div class="report-kpi-row">${kpis.map(([k, v]) => `<div class="report-kpi-cell"><div class="kv-flat-label">${esc(k)}</div><div style="font-size:20px;font-weight:700;margin-top:3px;" class="mono">${esc(v)}</div></div>`).join('')}</div>
+        <table class="data-table"><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>
+        <tbody>${rows.length ? rows.map(r => `<tr>${r.map(v => `<td>${esc(v)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" style="text-align:center;color:var(--text-3);padding:18px;">No data available for this report.</td></tr>`}</tbody></table>`;
+    }
+
+    function loadCustomDataset() {
+      const ds = ($('rep-custom-ds') ? $('rep-custom-ds').value : 'devices');
+      let rows = [];
+      if (ds === 'devices') rows = (state.nodes || []).map(n => ({ hostname: n.hostname || n.node_id, status: n.online ? 'Online' : 'Offline', health: classifyHealth(n), org: nodeOrgInfo(n.node_id).orgName, os: n.os || '', ip: n.ip || '', cpu: devCellVal(n, 'cpu'), ram: devCellVal(n, 'ram'), disk: devCellVal(n, 'disk'), alerts: nodeOpenAlerts(n.node_id).length }));
+      else if (ds === 'alerts') rows = (rmmExt.alerts || []).map(a => ({ id: a.id, severity: a.severity, node_id: a.node_id, title: a.title, status: a.status, updated_at: fmtIsoShort(a.updated_at) }));
+      else if (ds === 'patches') rows = (rmmExt.patchMatrix || []).map(p => ({ node_id: p.node_id, online: p.online ? 'Yes' : 'No', compliant: p.compliant ? 'Yes' : 'No', critical: p.critical_count || 0, pending: p.pending_count || 0, last_scan: fmtIsoShort(p.last_scan) }));
+      else if (ds === 'software') rows = (rmmExt.fleetInv.software_items || []).slice(0, 500).map(s => ({ node_id: s.node_id, name: s.name, version: s.version, publisher: s.publisher, source: s.source }));
+      else if (ds === 'tickets') rows = (rmmExt.tickets || []).map(t => ({ id: t.id, title: t.title, node_id: t.node_id, priority: t.priority, status: t.status, assignee: t.assignee || '', sla: computeTicketSla(t).label }));
+      else if (ds === 'backups') rows = (rmmExt.backupRuns || []).map(b => ({ snapshot_id: b.snapshot_id, job_name: b.job_name, node_id: b.node_id, status: b.status, bytes: b.bytes_backed_up, ran_at: fmtIsoShort(b.ran_at) }));
+      else rows = (rmmExt.auditEntries || []).map(a => ({ id: a.id, created_at: fmtIsoShort(a.created_at), actor: a.actor, role: a.actor_role, action: a.action, target: a.target_node, status: a.status }));
+
+      rmmExt.customRows = rows;
+      rmmExt.customCols = rows.length ? Object.keys(rows[0]) : [];
+      const colHost = $('rep-custom-cols');
+      if (colHost) {
+        colHost.innerHTML = rmmExt.customCols.map(c => `<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" data-ccol="${esc(c)}" checked style="accent-color:var(--cream);"> ${esc(c)}</label>`).join('');
+        colHost.querySelectorAll('input[data-ccol]').forEach(cb => { cb.onchange = renderCustomTable; });
+      }
+      renderCustomTable();
+    }
+
+    function renderCustomTable() {
+      const host = $('rep-custom-table-host');
+      if (!host) return;
+      const activeCols = [...document.querySelectorAll('#rep-custom-cols input[data-ccol]:checked')].map(i => i.dataset.ccol);
+      const cols = activeCols.length ? activeCols : rmmExt.customCols;
+      host.innerHTML = cols.length ? `<table class="data-table"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+        <tbody>${rmmExt.customRows.map(r => `<tr>${cols.map(c => `<td>${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+        : '<div style="padding:20px;color:var(--text-3);text-align:center;">No rows in selected dataset.</div>';
+    }
+
+    document.querySelectorAll('#rmm-reports-tabs [data-rep-tab]').forEach(btn => {
+      btn.onclick = () => {
+        const tab = btn.dataset.repTab;
+        document.querySelectorAll('#rmm-reports-tabs [data-rep-tab]').forEach(b => b.classList.toggle('active-tab', b === btn));
+        ['summary', 'custom'].forEach(k => {
+          const p = $('rmm-rep-panel-' + k);
+          if (p) p.classList.toggle('active', k === tab);
+        });
+        if (tab === 'custom') loadCustomDataset();
+      };
+    });
+    if ($('rep-generate-btn')) $('rep-generate-btn').onclick = renderSummaryReport;
+    if ($('rep-template')) $('rep-template').onchange = renderSummaryReport;
+    if ($('rep-org-scope')) $('rep-org-scope').onchange = renderSummaryReport;
+    if ($('rep-print-btn')) $('rep-print-btn').onclick = () => window.print();
+    if ($('rep-csv-btn')) $('rep-csv-btn').onclick = () => exportCsvFile(rmmExt.lastReportName, rmmExt.lastReportHeaders, rmmExt.lastReportRows);
+    if ($('rep-custom-load')) $('rep-custom-load').onclick = loadCustomDataset;
+    if ($('rep-custom-ds')) $('rep-custom-ds').onchange = loadCustomDataset;
+    if ($('rep-custom-csv')) $('rep-custom-csv').onclick = () => {
+      const cols = [...document.querySelectorAll('#rep-custom-cols input[data-ccol]:checked')].map(i => i.dataset.ccol);
+      exportCsvFile(`mast-custom-${$('rep-custom-ds').value}.csv`, cols, rmmExt.customRows.map(r => cols.map(c => r[c] ?? '')));
+    };
+
+    // Re-sync parity overlay cleanly whenever existing dashboard nodes or tickets re-render
+    const nodesEl = $('dashboard-nodes');
+    if (nodesEl) {
+      let pending = false;
+      new MutationObserver(() => {
+        if (pending || rmmExt.layout === 'table') return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; renderParityDashboard(); });
+      }).observe(nodesEl, { childList: true });
+    }
+    const tkHost = $('tk-list-host');
+    if (tkHost) {
+      let pendingTk = false;
+      new MutationObserver(() => {
+        if (pendingTk) return;
+        pendingTk = true;
+        requestAnimationFrame(() => { pendingTk = false; enhanceTicketQueue(); });
+      }).observe(tkHost, { childList: true });
+    }
+
+    // Initial background sync once authenticated + periodic refresh every 15s
+    setTimeout(refreshParityContext, 1200);
+    setInterval(() => {
+      if (state.activeView === 'dashboard' || state.activeView === 'rmm-tickets') refreshParityContext();
+    }, 15000);
   })();
 
   (async function init() {

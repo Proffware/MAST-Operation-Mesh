@@ -1884,3 +1884,72 @@ TEST(UnifiedConfigSchemaTest, SiMeshLlamaCppAndUnlimitedTokensTest) {
     EXPECT_EQ(mass::config::find_setting_def("runtime.llm_num_ctx")->default_value.get<int>(), 0);
     EXPECT_EQ(mass::config::find_setting_def("runtime.llm_num_predict")->default_value.get<int>(), 0);
 }
+
+TEST(RmmV7Test, NodeMetaMaintenanceDocsAndTotpVault) {
+    // 1. RFC 6238 / RFC 4226 known SHA-1 TOTP test vector: "12345678901234567890" Base32
+    const auto code59 = mass::rmm::generate_totp_sha1("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59, 30, 6);
+    ASSERT_TRUE(code59.has_value());
+    EXPECT_EQ(*code59, "287082");
+    EXPECT_FALSE(mass::rmm::generate_totp_sha1("NOT!VALID!BASE32").has_value());
+
+    const auto db_path = make_temp_db("meta_docs_vault");
+    mass::storage::RmmStore store(db_path);
+    ASSERT_TRUE(store.init_schema());
+
+    // 2. Node asset metadata & maintenance window
+    ASSERT_TRUE(store.upsert_node_meta("node-alpha", {
+        {"notes", "Rack 2 unit 4"},
+        {"asset_tag", "AST-1042"},
+        {"serial_number", "SN998877"},
+        {"asset_status", "active"},
+        {"custom_fields", {{"rack", "R2"}, {"owner", "ops"}}}
+    }));
+    const std::int64_t now_ep = 1700000000;
+    EXPECT_FALSE(store.is_node_in_maintenance("node-alpha", now_ep));
+    ASSERT_TRUE(store.set_node_maintenance("node-alpha", now_ep + 3600, "BIOS update"));
+    EXPECT_TRUE(store.is_node_in_maintenance("node-alpha", now_ep + 10));
+    EXPECT_FALSE(store.is_node_in_maintenance("node-alpha", now_ep + 4000));
+    const auto meta = store.get_node_meta("node-alpha", now_ep + 10);
+    EXPECT_EQ(meta.value("asset_tag", std::string{}), "AST-1042");
+    EXPECT_EQ(meta.value("notes", std::string{}), "Rack 2 unit 4");
+    EXPECT_TRUE(meta.value("in_maintenance", false));
+
+    // 3. Docs & checklists completion / overdue counts
+    const auto doc_id = store.upsert_doc(
+        0, 1, "checklist", "Server Hardening", "Security",
+        "# Steps",
+        R"([{"text":"Enable firewall","done":true,"due_at":"2020-01-01"},{"text":"Rotate keys","done":false,"due_at":"2020-01-01"},{"text":"Review logs","done":false,"due_at":"2099-01-01"}])",
+        "admin");
+    ASSERT_GT(doc_id, 0);
+    const auto docs = store.list_docs(1);
+    ASSERT_EQ(docs.size(), 1u);
+    EXPECT_EQ(docs[0].value("checklist_total", 0), 3);
+    EXPECT_EQ(docs[0].value("checklist_done", 0), 1);
+    EXPECT_EQ(docs[0].value("checklist_overdue", 0), 1);
+
+    // 4. Encrypted Credential & TOTP Vault (plaintext must never leak raw in default listing)
+    const auto vid = store.upsert_vault_item(
+        0, 1, "node-alpha", "iDRAC Root", "root",
+        "SuperSecretPass!42", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "Primary BMC", "admin");
+    ASSERT_GT(vid, 0);
+    const auto masked = store.list_vault_items(0, 59);
+    ASSERT_EQ(masked.size(), 1u);
+    EXPECT_EQ(masked[0].value("secret", std::string{}), "••••••••");
+    EXPECT_EQ(masked[0].value("totp_code", std::string{}), "287082");
+    EXPECT_TRUE(masked[0].value("has_totp", false));
+
+    const auto revealed = store.list_vault_items(vid, 59);
+    ASSERT_EQ(revealed.size(), 1u);
+    EXPECT_EQ(revealed[0].value("secret", std::string{}), "SuperSecretPass!42");
+
+    // Preserve existing encrypted secrets on blank update
+    ASSERT_GT(store.upsert_vault_item(vid, 1, "node-alpha", "iDRAC Root", "root_admin", "", "", "Updated note", "admin"), 0);
+    const auto after_upd = store.list_vault_items(vid, 59);
+    ASSERT_EQ(after_upd.size(), 1u);
+    EXPECT_EQ(after_upd[0].value("username", std::string{}), "root_admin");
+    EXPECT_EQ(after_upd[0].value("secret", std::string{}), "SuperSecretPass!42");
+    EXPECT_EQ(after_upd[0].value("totp_code", std::string{}), "287082");
+
+    ASSERT_TRUE(store.delete_vault_item(vid));
+    ASSERT_TRUE(store.delete_doc(doc_id));
+}

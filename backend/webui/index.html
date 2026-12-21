@@ -2117,6 +2117,167 @@ html, body {
     scroll-behavior: auto !important;
   }
 }
+
+/* ==================== RMM PARITY ADDITIONS (DOCS, REPORTS, INSPECTOR, HEALTH) ==================== */
+.dash-ops-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -2px 0 12px;
+}
+.health-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.health-chip:hover { border-color: var(--border-strong, var(--accent)); color: var(--text); }
+.health-chip.active { border-color: var(--cream, #efe8d4); background: var(--surface-2); color: var(--text); }
+.health-chip-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; }
+.health-chip-dot.ok { background: #3fb950; }
+.health-chip-dot.warn { background: #e0a83a; }
+.health-chip-dot.danger { background: #e5533d; }
+.health-chip-dot.muted { background: var(--text-4, #6e6a63); }
+.health-chip-dot.info { background: #58a6ff; }
+.dash-orgs-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.org-pill-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: var(--r-sm, 10px);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.org-pill-card:hover { background: var(--surface-2); border-color: var(--cream, #efe8d4); }
+.dev-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 14px);
+  background: var(--surface);
+  overflow: auto;
+}
+.dev-table-name {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+.dev-table-name:hover { text-decoration: underline; }
+.sla-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--font-mono, monospace);
+}
+.sla-badge.ok { color: #3fb950; border: 1px solid rgba(63,185,80,.35); background: rgba(63,185,80,.08); }
+.sla-badge.warn { color: #e0a83a; border: 1px solid rgba(224,168,58,.35); background: rgba(224,168,58,.08); }
+.sla-badge.danger { color: #e5533d; border: 1px solid rgba(229,83,61,.35); background: rgba(229,83,61,.08); }
+.inspector-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.inspector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.kv-flat {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.kv-flat-label { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
+.kv-flat-val { font-size: 13.5px; font-weight: 600; color: var(--text); margin-top: 2px; word-break: break-word; }
+.totp-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-family: var(--font-mono, monospace);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+.totp-rem { font-size: 11px; font-weight: 500; letter-spacing: 0; color: var(--text-3); }
+.chk-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.chk-item-row.overdue { color: #e5533d; }
+.chk-progress-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.chk-progress-fill { height: 100%; background: var(--cream, #efe8d4); transition: width .2s ease; }
+.report-sheet {
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md, 14px);
+  background: var(--surface);
+}
+.report-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  margin: 14px 0 18px;
+}
+.report-kpi-cell {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.col-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(120px, 1fr));
+  gap: 5px 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.col-picker-grid label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+@media print {
+  body { background: #fff !important; color: #111 !important; }
+  .sidebar, .topbar, #mast-ambient-light, .rmm-subnav, .no-print, #toast-host, .modal-backdrop { display: none !important; }
+  .main-col, .view-host, #view-rmm-reports { display: block !important; overflow: visible !important; padding: 0 !important; margin: 0 !important; height: auto !important; }
+  .report-sheet { border: 0 !important; background: #fff !important; color: #111 !important; padding: 0 !important; }
+  .report-sheet .data-table th, .report-sheet .data-table td { color: #111 !important; border-color: #ccc !important; }
+}
 </style>
 </head>
 <body>
@@ -2302,6 +2463,18 @@ html, body {
               Automation &amp; Net
             </span>
           </button>
+          <button class="nav-item" data-view="rmm-docs">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              Documentation
+            </span>
+          </button>
+          <button class="nav-item" data-view="rmm-reports">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+              Reports
+            </span>
+          </button>
         </div>
       </div>
 
@@ -2399,15 +2572,50 @@ html, body {
           </div>
         </div>
 
+        <div class="dash-ops-strip" id="dash-health-strip" aria-label="Device Health & Operations Summary">
+          <select id="dash-org-scope" class="select select-sm" style="width:210px;" title="Switch between System Dashboard and single Organization Dashboard">
+            <option value="all">All Organizations (System)</option>
+          </select>
+          <button type="button" class="health-chip active" data-health-filter="all"><span class="health-chip-dot info"></span>All <strong id="hc-all">0</strong></button>
+          <button type="button" class="health-chip" data-health-filter="healthy"><span class="health-chip-dot ok"></span>Healthy <strong id="hc-healthy">0</strong></button>
+          <button type="button" class="health-chip" data-health-filter="attention"><span class="health-chip-dot warn"></span>Attention <strong id="hc-attention">0</strong></button>
+          <button type="button" class="health-chip" data-health-filter="unhealthy"><span class="health-chip-dot danger"></span>Unhealthy <strong id="hc-unhealthy">0</strong></button>
+          <button type="button" class="health-chip" data-health-filter="offline"><span class="health-chip-dot muted"></span>Offline <strong id="hc-offline">0</strong></button>
+          <button type="button" class="health-chip" data-health-filter="maintenance"><span class="health-chip-dot info"></span>Maintenance <strong id="hc-maint">0</strong></button>
+          <button type="button" class="health-chip" id="hc-jump-tickets" title="Open &amp; unassigned tickets">Tickets <strong id="hc-tickets">0</strong></button>
+          <button type="button" class="health-chip" id="hc-jump-docs" title="Checklists with open/overdue tasks">Open Docs <strong id="hc-docs">0</strong></button>
+          <button type="button" class="health-chip" id="hc-jump-jobs" title="Active scheduled jobs">Jobs <strong id="hc-jobs">0</strong></button>
+        </div>
+
+        <div class="dash-orgs-strip hidden" id="dash-orgs-strip" aria-label="Organizations health overview"></div>
+
         <div class="toolbar">
-          <input id="dash-search" class="input input-sm" style="max-width:280px;" placeholder="Search hostname, IP, or role...">
+          <input id="dash-search" class="input input-sm" style="max-width:250px;" placeholder="Search hostname, IP, OS, or role...">
+          <select id="dash-os-filter" class="select select-sm" style="width:135px;" title="Filter by OS">
+            <option value="all">All OS</option>
+            <option value="windows">Windows</option>
+            <option value="linux">Linux</option>
+            <option value="mac">macOS</option>
+          </select>
           <div class="segmented" id="dash-filter-seg" role="group" aria-label="Node status filter">
             <div class="seg-thumb" id="dash-filter-thumb"></div>
             <button class="seg-btn" data-filter="all" aria-pressed="true">All <span class="seg-count" id="cnt-all">0</span></button>
             <button class="seg-btn" data-filter="online" aria-pressed="false">Online <span class="seg-count" id="cnt-online">0</span></button>
             <button class="seg-btn" data-filter="offline" aria-pressed="false">Offline <span class="seg-count" id="cnt-offline">0</span></button>
           </div>
-          <div style="margin-left:auto;display:flex;gap:8px;align-items:center;">
+          <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div class="segmented" id="dash-layout-seg" role="group" aria-label="Device layout mode">
+              <button type="button" class="seg-btn" data-layout="cards" aria-pressed="true">Cards</button>
+              <button type="button" class="seg-btn" data-layout="table" aria-pressed="false">Table</button>
+            </div>
+            <div class="pop-wrap">
+              <button type="button" class="btn btn-sm" id="dash-cols-btn" title="Choose device table columns">Columns</button>
+              <div id="dash-cols-menu" class="pop-menu hidden" role="menu" style="min-width:290px;">
+                <div class="overline" style="margin-bottom:8px;">Table Columns</div>
+                <div id="dash-cols-picker" class="col-picker-grid"></div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-sm" id="dash-export-csv" title="Export filtered devices to CSV">CSV</button>
             <div class="pop-wrap">
               <button class="btn btn-sm" id="dash-view-btn" aria-haspopup="true" aria-expanded="false" title="Sort, group, and layout options">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--surface)"/><circle cx="15" cy="12" r="2" fill="var(--surface)"/><circle cx="11" cy="18" r="2" fill="var(--surface)"/></svg>
@@ -2456,7 +2664,10 @@ html, body {
         </div>
 
         <div class="dash-workspace" id="dash-workspace">
-          <div id="dashboard-nodes" class="dash-nodes-host"></div>
+          <div style="min-width:0;flex:1;">
+            <div id="dashboard-nodes" class="dash-nodes-host"></div>
+            <div id="dashboard-table-host" class="dev-table-wrap hidden"></div>
+          </div>
 
           <aside class="activity-panel" id="dash-activity-panel" aria-label="Recent Activity Feed">
             <div class="activity-head">
@@ -2464,7 +2675,13 @@ html, body {
                 <div class="overline">Recent Activity</div>
                 <div style="font-size:12px;color:var(--text-3);margin-top:2px;">Live audit &amp; control events</div>
               </div>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;align-items:center;">
+                <select id="dash-activity-window" class="select select-sm" style="width:74px;height:26px;font-size:11px;">
+                  <option value="24h">24h</option>
+                  <option value="7d" selected>7d</option>
+                  <option value="30d">30d</option>
+                </select>
+                <button class="btn btn-xs" id="dash-activity-csv" title="Export activity CSV">CSV</button>
                 <button class="btn btn-xs" id="dash-open-audit">Full Log</button>
                 <button class="btn btn-xs" id="dash-hide-activity" title="Hide Recent Activity">&times;</button>
               </div>
@@ -3233,6 +3450,13 @@ html, body {
 
       <!-- 11. RMM: PATCH MANAGEMENT, SOFTWARE DEPLOY, INVENTORY & SECURITY -->
       <section id="view-rmm-patches" class="view">
+        <div class="rmm-subnav" id="rmm-patch-subtabs" style="margin-bottom:12px;">
+          <button type="button" class="btn btn-sm active-tab" data-patch-tab="patches">Patch Compliance</button>
+          <button type="button" class="btn btn-sm" data-patch-tab="software">Fleet Software Inventory</button>
+          <button type="button" class="btn btn-sm" data-patch-tab="threats">Threats &amp; AV Posture</button>
+        </div>
+
+        <div id="rmm-patch-panel-patches" class="rmm-panel active">
         <div class="kpi-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
           <div class="kpi-tile"><div class="kpi-label">Compliant Nodes</div><div class="kpi-val" id="pm-kpi-compliant">0 / 0</div><div class="kpi-sub" id="pm-kpi-scanned">0 scanned</div></div>
           <div class="kpi-tile"><div class="kpi-label">Missing Critical</div><div class="kpi-val" id="pm-kpi-critical">0</div><div class="kpi-sub">Security &amp; kernel updates</div></div>
@@ -3339,6 +3563,41 @@ html, body {
               <thead><tr><th>Node</th><th>Collected At</th><th>Summary</th></tr></thead>
               <tbody id="rmm-snaps-tbody"></tbody>
             </table>
+          </div>
+        </div>
+        </div>
+
+        <div id="rmm-patch-panel-software" class="rmm-panel">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <input id="inv-sw-search" class="input input-sm" style="max-width:280px;" placeholder="Search software name, publisher, or node...">
+            <select id="inv-sw-node" class="select select-sm" style="width:190px;"><option value="all">All Nodes</option></select>
+            <span class="mono" id="inv-sw-count" style="font-size:12px;color:var(--text-3);">0 entries</span>
+            <button type="button" id="inv-sw-refresh" class="btn btn-sm" style="margin-left:auto;">Refresh</button>
+            <button type="button" id="inv-sw-csv" class="btn btn-sm">Export CSV</button>
+          </div>
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div class="table-scroll" style="max-height:520px;">
+              <table class="data-table">
+                <thead><tr><th>Software</th><th>Version</th><th>Publisher</th><th>Node</th><th>Source</th><th>Collected</th></tr></thead>
+                <tbody id="inv-sw-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="rmm-patch-panel-threats" class="rmm-panel">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <div style="font-size:13px;color:var(--text-3);">Endpoint AV / Defender / EDR posture and active or quarantined threat detections from cached security scans.</div>
+            <button type="button" id="inv-av-refresh" class="btn btn-sm" style="margin-left:auto;">Refresh</button>
+            <button type="button" id="inv-av-csv" class="btn btn-sm">Export CSV</button>
+          </div>
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div class="table-scroll" style="max-height:520px;">
+              <table class="data-table">
+                <thead><tr><th>Node</th><th>AV / Engine</th><th>Real-Time</th><th>Signatures</th><th>Threats / Status</th><th>Collected</th></tr></thead>
+                <tbody id="inv-av-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -3469,7 +3728,11 @@ html, body {
               <option value="medium">Medium</option>
               <option value="low">Low</option>
             </select>
-            <button id="tk-new-toggle-btn" class="btn btn-primary btn-sm" style="margin-left:auto;">+ New Ticket</button>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2);cursor:pointer;">
+              <input type="checkbox" id="tk-filter-unassigned" style="accent-color:var(--cream);"> Unassigned only
+            </label>
+            <button id="tk-export-csv" class="btn btn-sm" style="margin-left:auto;">Export CSV</button>
+            <button id="tk-new-toggle-btn" class="btn btn-primary btn-sm">+ New Ticket</button>
             <button id="tk-refresh-btn" class="btn btn-sm">Refresh</button>
           </div>
         </div>
@@ -3803,7 +4066,25 @@ html, body {
               <div class="overline">Append-Only SHA-256 Audit Chain Integrity</div>
               <div id="rmm-audit-verify-msg" class="mono" style="font-size:13px;color:var(--text-2);margin-top:4px;">Click Verify Chain to recompute all cryptographic links.</div>
             </div>
-            <button id="rmm-audit-verify-btn" class="btn btn-primary btn-sm">Verify Hash Chain</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="rmm-audit-window" class="select select-sm" style="width:92px;">
+                <option value="24h">24h</option>
+                <option value="7d">7d</option>
+                <option value="30d">30d</option>
+                <option value="90d" selected>90d</option>
+              </select>
+              <select id="rmm-audit-cat" class="select select-sm" style="width:155px;">
+                <option value="all">All Categories</option>
+                <option value="auth">Auth &amp; Access</option>
+                <option value="action">Node Actions</option>
+                <option value="policy">Policy &amp; Config</option>
+                <option value="patch">Patches &amp; Software</option>
+                <option value="maintenance">Maintenance</option>
+                <option value="vault">Docs &amp; Vault</option>
+              </select>
+              <button id="rmm-audit-csv" class="btn btn-sm">Export CSV</button>
+              <button id="rmm-audit-verify-btn" class="btn btn-primary btn-sm">Verify Hash Chain</button>
+            </div>
           </div>
           <div class="card" style="padding:0;overflow:hidden;">
             <div class="table-scroll" style="max-height:380px;">
@@ -3871,6 +4152,146 @@ html, body {
                 <tbody id="rmm-tools-tbody"></tbody>
               </table>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 14. RMM: DOCUMENTATION, CHECKLISTS & ENCRYPTED TOTP VAULT -->
+      <section id="view-rmm-docs" class="view">
+        <div class="rmm-subnav" id="rmm-docs-tabs" style="margin-bottom:12px;">
+          <button type="button" class="btn btn-sm active-tab" data-docs-tab="kb">Knowledge Base &amp; Templates</button>
+          <button type="button" class="btn btn-sm" data-docs-tab="checklists">Checklists</button>
+          <button type="button" class="btn btn-sm" data-docs-tab="vault">Credential &amp; TOTP Vault</button>
+        </div>
+
+        <div id="rmm-docs-panel-kb" class="rmm-panel active">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <input id="docs-kb-search" class="input input-sm" style="max-width:260px;" placeholder="Search titles, categories, content...">
+            <select id="docs-kb-kind-filter" class="select select-sm" style="width:145px;">
+              <option value="all">Articles &amp; Templates</option>
+              <option value="article">Articles Only</option>
+              <option value="template">Templates Only</option>
+            </select>
+            <button type="button" id="docs-kb-new" class="btn btn-primary btn-sm" style="margin-left:auto;">+ New Doc</button>
+            <button type="button" id="docs-kb-refresh" class="btn btn-sm">Refresh</button>
+          </div>
+          <div class="rmm-grid-2">
+            <div class="card" style="padding:0;overflow:hidden;">
+              <div style="padding:11px 15px;border-bottom:1px solid var(--border);"><span class="overline">Documents</span></div>
+              <div id="docs-kb-list" class="table-scroll" style="max-height:480px;"></div>
+            </div>
+            <div class="card">
+              <div class="overline" style="margin-bottom:10px;">Editor</div>
+              <input type="hidden" id="docs-ed-id" value="0">
+              <div class="rmm-form-row" style="margin-bottom:8px;">
+                <div><label class="field-label" for="docs-ed-title">Title</label><input id="docs-ed-title" class="input input-sm" placeholder="Firewall Failover Runbook"></div>
+                <div>
+                  <label class="field-label" for="docs-ed-kind">Kind</label>
+                  <select id="docs-ed-kind" class="select select-sm">
+                    <option value="article">Article</option>
+                    <option value="template">Template</option>
+                  </select>
+                </div>
+                <div><label class="field-label" for="docs-ed-cat">Category</label><input id="docs-ed-cat" class="input input-sm" value="General"></div>
+              </div>
+              <textarea id="docs-ed-content" class="textarea mono" rows="12" placeholder="Write Markdown runbooks, notes, or templates..." spellcheck="false"></textarea>
+              <div style="display:flex;gap:8px;margin-top:10px;">
+                <button type="button" id="docs-ed-save" class="btn btn-primary btn-sm">Save Document</button>
+                <button type="button" id="docs-ed-delete" class="btn btn-danger btn-sm hidden">Delete</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="rmm-docs-panel-checklists" class="rmm-panel">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <div style="font-size:13px;color:var(--text-3);">Operational checklists with live completion percentage and overdue due-date highlights.</div>
+            <button type="button" id="docs-chk-new" class="btn btn-primary btn-sm" style="margin-left:auto;">+ New Checklist</button>
+            <button type="button" id="docs-chk-refresh" class="btn btn-sm">Refresh</button>
+          </div>
+          <div id="docs-chk-host" class="rmm-grid-2"></div>
+        </div>
+
+        <div id="rmm-docs-panel-vault" class="rmm-panel">
+          <div class="toolbar" style="margin-bottom:12px;">
+            <input id="vault-search" class="input input-sm" style="max-width:250px;" placeholder="Search vault entries, username, node...">
+            <span style="font-size:12px;color:var(--text-3);">Passwords &amp; TOTP seeds encrypted at rest (DPAPI / AES-GCM). Admin &amp; Technician only.</span>
+            <button type="button" id="vault-refresh" class="btn btn-sm" style="margin-left:auto;">Refresh</button>
+          </div>
+          <div class="card" style="margin-bottom:14px;">
+            <div class="overline" style="margin-bottom:10px;">Add / Update Vault Entry</div>
+            <input type="hidden" id="vault-ed-id" value="0">
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="vault-ed-title">Title</label><input id="vault-ed-title" class="input input-sm" placeholder="Proxmox Root / iDRAC"></div>
+              <div><label class="field-label" for="vault-ed-user">Username</label><input id="vault-ed-user" class="input input-sm mono" placeholder="root" autocomplete="off"></div>
+              <div><label class="field-label" for="vault-ed-node">Linked Node</label><select id="vault-ed-node" class="select select-sm"></select></div>
+            </div>
+            <div class="rmm-form-row" style="margin-bottom:8px;">
+              <div><label class="field-label" for="vault-ed-secret">Password / Secret</label><input id="vault-ed-secret" type="password" class="input input-sm mono" placeholder="Leave blank on edit to keep existing" autocomplete="new-password"></div>
+              <div><label class="field-label" for="vault-ed-totp">TOTP Seed (Base32)</label><input id="vault-ed-totp" type="password" class="input input-sm mono" placeholder="Optional e.g. JBSWY3DPEHPK3PXP" autocomplete="off"></div>
+              <div><label class="field-label" for="vault-ed-notes">Notes</label><input id="vault-ed-notes" class="input input-sm" placeholder="Optional note"></div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="vault-ed-save" class="btn btn-primary btn-sm">Save Entry</button>
+              <button type="button" id="vault-ed-clear" class="btn btn-sm">Clear Form</button>
+            </div>
+          </div>
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div class="table-scroll" style="max-height:420px;">
+              <table class="data-table">
+                <thead><tr><th>Title</th><th>Node</th><th>Username</th><th>Password</th><th>Live TOTP (30s)</th><th style="text-align:right;">Actions</th></tr></thead>
+                <tbody id="vault-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 15. RMM: REPORTING & CUSTOM TABLE BUILDER -->
+      <section id="view-rmm-reports" class="view">
+        <div class="rmm-subnav no-print" id="rmm-reports-tabs" style="margin-bottom:12px;">
+          <button type="button" class="btn btn-sm active-tab" data-rep-tab="summary">Summary Reports (PDF)</button>
+          <button type="button" class="btn btn-sm" data-rep-tab="custom">Custom Data Table Builder</button>
+        </div>
+
+        <div id="rmm-rep-panel-summary" class="rmm-panel active">
+          <div class="toolbar no-print" style="margin-bottom:12px;">
+            <select id="rep-template" class="select select-sm" style="width:220px;">
+              <option value="executive">Executive Summary</option>
+              <option value="management">Management Summary</option>
+              <option value="tickets">Ticketing &amp; SLA Summary</option>
+              <option value="backups">Backup Summary</option>
+            </select>
+            <select id="rep-org-scope" class="select select-sm" style="width:210px;"><option value="all">All Organizations</option></select>
+            <button type="button" id="rep-generate-btn" class="btn btn-primary btn-sm">Generate</button>
+            <button type="button" id="rep-print-btn" class="btn btn-sm" style="margin-left:auto;">Print / Save PDF</button>
+            <button type="button" id="rep-csv-btn" class="btn btn-sm">Export CSV</button>
+          </div>
+          <div id="rep-summary-sheet" class="report-sheet"></div>
+        </div>
+
+        <div id="rmm-rep-panel-custom" class="rmm-panel">
+          <div class="card no-print" style="margin-bottom:12px;">
+            <div class="rmm-form-row" style="margin-bottom:10px;">
+              <div>
+                <label class="field-label" for="rep-custom-ds">Dataset</label>
+                <select id="rep-custom-ds" class="select select-sm">
+                  <option value="devices">Devices &amp; Telemetry</option>
+                  <option value="alerts">Alerts</option>
+                  <option value="patches">Patch Compliance Matrix</option>
+                  <option value="software">Software Inventory</option>
+                  <option value="tickets">Tickets &amp; SLA</option>
+                  <option value="backups">Backup Runs</option>
+                  <option value="audit">Audit Chain</option>
+                </select>
+              </div>
+              <button type="button" id="rep-custom-load" class="btn btn-primary btn-sm">Load Dataset</button>
+              <button type="button" id="rep-custom-csv" class="btn btn-sm">Export CSV</button>
+            </div>
+            <div id="rep-custom-cols" style="display:flex;flex-wrap:wrap;gap:8px 14px;font-size:12px;color:var(--text-2);"></div>
+          </div>
+          <div class="card" style="padding:0;overflow:hidden;">
+            <div id="rep-custom-table-host" class="table-scroll" style="max-height:520px;"></div>
           </div>
         </div>
       </section>
@@ -3955,6 +4376,35 @@ html, body {
           <tbody id="xfer-tbody"></tbody>
         </table>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Single-Device Inspector Modal -->
+<div id="device-inspector-backdrop" class="modal-backdrop">
+  <div class="modal modal-lg" style="width:min(1080px,96vw);height:min(86vh,820px);display:flex;flex-direction:column;">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title" id="di-title">Device Inspector</div>
+        <div class="mono" id="di-subtitle" style="font-size:12px;color:var(--muted);margin-top:2px;"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="di-status-pill" class="pill-neutral">Offline</span>
+        <button type="button" class="btn btn-sm" id="di-close-btn">Close</button>
+      </div>
+    </div>
+    <div class="modal-body" style="flex:1;overflow-y:auto;">
+      <div class="inspector-tabs" id="di-tabs">
+        <button type="button" class="btn btn-sm active-tab" data-di-tab="overview">Overview</button>
+        <button type="button" class="btn btn-sm" data-di-tab="details">Details</button>
+        <button type="button" class="btn btn-sm" data-di-tab="patching">Patching</button>
+        <button type="button" class="btn btn-sm" data-di-tab="software">Software</button>
+        <button type="button" class="btn btn-sm" data-di-tab="asset">Asset &amp; Fields</button>
+        <button type="button" class="btn btn-sm" data-di-tab="backup">Backup</button>
+        <button type="button" class="btn btn-sm" data-di-tab="tickets">Tickets</button>
+        <button type="button" class="btn btn-sm" data-di-tab="activity">Activities &amp; Settings</button>
+      </div>
+      <div id="di-body"></div>
     </div>
   </div>
 </div>

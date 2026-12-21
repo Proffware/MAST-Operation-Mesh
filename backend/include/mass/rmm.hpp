@@ -463,4 +463,11 @@ std::pair<bool, std::string> send_smtp_email(
     const std::string& subject,
     const std::string& body_text);
 
+// RFC 6238 TOTP (HMAC-SHA1) helper for Documentation Credential Vault
+std::optional<std::string> generate_totp_sha1(
+    const std::string& base32_secret,
+    std::int64_t now_epoch = 0,
+    int step_sec = 30,
+    int digits = 6);
+
 } // namespace mass::rmm

@@ -4336,8 +4336,10 @@ int MasterServer::run() {
                 const auto pol = rmm_store_.get_effective_policy_for_node(snap.node_id);
                 const auto ten = rmm_store_.get_node_tenant(snap.node_id);
                 const std::int64_t cid = ten.value("client_id", static_cast<std::int64_t>(1));
+                const bool in_maint = rmm_store_.is_node_in_maintenance(snap.node_id, now_ep);
 
                 auto eval_metric = [&](const std::string& key, const std::string& label, double val, int warn_t, int crit_t, const std::string& unit) {
+                    if (in_maint) return;
                     if (val >= static_cast<double>(crit_t)) {
                         const std::string msg = label + " reached " + std::to_string(static_cast<int>(val)) + unit + " (threshold " + std::to_string(crit_t) + unit + ")";
                         const std::string title = label + " Critical on " + snap.hostname;
@@ -7286,6 +7288,180 @@ int MasterServer::run() {
                 const bool ok = rmm_store_.revoke_job_preapproval(pid, ident.username, reason);
                 audit("scheduler.preapproval_revoke", "preapproval:" + std::to_string(pid), ok ? "ok" : "not_found", reason);
                 return {ok ? 200 : 404, {{"ok", ok}}};
+            }
+
+            // ---- Node Asset Metadata & Maintenance Mode ----
+            if (method == "GET" && subpath == "node-meta") {
+                const std::string nid = qval("node_id");
+                if (!nid.empty()) {
+                    if (!node_in_tenant_scope(nid, ident)) return {403, {{"ok", false}, {"error", "Node outside tenant scope"}}};
+                    return {200, {{"ok", true}, {"meta", rmm_store_.get_node_meta(nid)}}};
+                }
+                auto all = rmm_store_.list_node_meta();
+                if (scope != 0) {
+                    nlohmann::json filtered = nlohmann::json::object();
+                    for (auto it = all.begin(); it != all.end(); ++it) {
+                        if (node_in_tenant_scope(it.key(), ident)) filtered[it.key()] = it.value();
+                    }
+                    all = std::move(filtered);
+                }
+                return {200, {{"ok", true}, {"meta", std::move(all)}}};
+            }
+            if (method == "POST" && subpath == "node-meta/save") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::string nid = body.value("node_id", std::string{});
+                if (nid.empty()) return {400, {{"ok", false}, {"error", "node_id required"}}};
+                if (!node_in_tenant_scope(nid, ident)) return {403, {{"ok", false}, {"error", "Node outside tenant scope"}}};
+                const bool ok = rmm_store_.upsert_node_meta(nid, body);
+                if (ok) audit("node_meta.save", nid, "ok", "");
+                return {ok ? 200 : 500, {{"ok", ok}, {"meta", rmm_store_.get_node_meta(nid)}}};
+            }
+            if (method == "POST" && subpath == "node-meta/maintenance") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::string nid = body.value("node_id", std::string{});
+                if (nid.empty()) return {400, {{"ok", false}, {"error", "node_id required"}}};
+                if (!node_in_tenant_scope(nid, ident)) return {403, {{"ok", false}, {"error", "Node outside tenant scope"}}};
+                const auto now_ep = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+                std::int64_t until_ep = 0;
+                if (body.contains("until_epoch") && body["until_epoch"].is_number_integer()) {
+                    until_ep = body["until_epoch"].get<std::int64_t>();
+                } else {
+                    const int dur_min = body.value("duration_minutes", 0);
+                    until_ep = (dur_min > 0) ? (now_ep + static_cast<std::int64_t>(dur_min) * 60) : 0;
+                }
+                const std::string reason = body.value("reason", std::string{});
+                const bool ok = rmm_store_.set_node_maintenance(nid, until_ep, reason);
+                if (ok) {
+                    const auto ten = rmm_store_.get_node_tenant(nid);
+                    const std::int64_t cid = ten.value("client_id", static_cast<std::int64_t>(1));
+                    rmm_store_.record_event(
+                        (until_ep > now_ep) ? "maintenance.started" : "maintenance.ended",
+                        "info", nid, cid,
+                        (until_ep > now_ep) ? ("Maintenance mode enabled for " + nid) : ("Maintenance mode cleared for " + nid),
+                        {{"until_epoch", until_ep}, {"reason", reason}});
+                    audit("node.maintenance", nid, "ok", (until_ep > now_ep) ? ("until=" + std::to_string(until_ep)) : "cleared");
+                }
+                return {ok ? 200 : 500, {{"ok", ok}, {"meta", rmm_store_.get_node_meta(nid, now_ep)}}};
+            }
+
+            // ---- Documentation, Templates & Checklists ----
+            if (method == "GET" && subpath == "docs") {
+                if (role == rmm::RbacRole::ClientPortal) {
+                    return {403, {{"ok", false}, {"error", "Operator role required"}}};
+                }
+                std::int64_t org_filter = -1;
+                const std::string os = qval("org_id");
+                if (!os.empty()) {
+                    try { org_filter = std::stoll(os); } catch (...) { org_filter = -1; }
+                }
+                return {200, {{"ok", true}, {"docs", rmm_store_.list_docs(org_filter)}}};
+            }
+            if (method == "POST" && subpath == "docs/save") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::string title = body.value("title", std::string{});
+                if (title.empty()) return {400, {{"ok", false}, {"error", "title required"}}};
+                std::string chk_json = "[]";
+                if (body.contains("checklist")) {
+                    if (body["checklist"].is_array()) chk_json = body["checklist"].dump();
+                    else if (body["checklist"].is_string()) chk_json = body["checklist"].get<std::string>();
+                }
+                const std::int64_t saved_id = rmm_store_.upsert_doc(
+                    body.value("id", static_cast<std::int64_t>(0)),
+                    body.value("org_id", static_cast<std::int64_t>(0)),
+                    body.value("kind", std::string{"article"}),
+                    title,
+                    body.value("category", std::string{"General"}),
+                    body.value("content_md", std::string{}),
+                    chk_json,
+                    ident.username);
+                if (saved_id > 0) audit("docs.save", "doc:" + std::to_string(saved_id), "ok", title);
+                return {saved_id > 0 ? 200 : 500, {{"ok", saved_id > 0}, {"id", saved_id}}};
+            }
+            if (method == "POST" && subpath == "docs/delete") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::int64_t id = body.value("id", static_cast<std::int64_t>(0));
+                const bool ok = rmm_store_.delete_doc(id);
+                if (ok) audit("docs.delete", "doc:" + std::to_string(id), "ok", "");
+                return {ok ? 200 : 400, {{"ok", ok}}};
+            }
+
+            // ---- Encrypted Credential & TOTP Vault ----
+            if (method == "GET" && subpath == "vault") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                std::int64_t reveal_id = 0;
+                const std::string rs = qval("reveal_id");
+                if (!rs.empty()) {
+                    try { reveal_id = std::stoll(rs); } catch (...) { reveal_id = 0; }
+                }
+                if (reveal_id > 0) {
+                    audit("vault.reveal", "vault:" + std::to_string(reveal_id), "ok", "secret revealed");
+                }
+                return {200, {{"ok", true}, {"items", rmm_store_.list_vault_items(reveal_id)}}};
+            }
+            if (method == "POST" && subpath == "vault/save") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::string title = body.value("title", std::string{});
+                if (title.empty()) return {400, {{"ok", false}, {"error", "title required"}}};
+                const std::string totp_seed = body.value("totp_secret", std::string{});
+                if (!totp_seed.empty() && !rmm::generate_totp_sha1(totp_seed)) {
+                    return {400, {{"ok", false}, {"error", "Invalid Base32 TOTP secret"}}};
+                }
+                const std::int64_t saved_id = rmm_store_.upsert_vault_item(
+                    body.value("id", static_cast<std::int64_t>(0)),
+                    body.value("org_id", static_cast<std::int64_t>(0)),
+                    body.value("node_id", std::string{}),
+                    title,
+                    body.value("username", std::string{}),
+                    body.value("secret", std::string{}),
+                    totp_seed,
+                    body.value("notes", std::string{}),
+                    ident.username);
+                if (saved_id > 0) audit("vault.save", "vault:" + std::to_string(saved_id), "ok", title);
+                return {saved_id > 0 ? 200 : 500, {{"ok", saved_id > 0}, {"id", saved_id}}};
+            }
+            if (method == "POST" && subpath == "vault/delete") {
+                if (role != rmm::RbacRole::Admin && role != rmm::RbacRole::Technician) {
+                    return {403, {{"ok", false}, {"error", "Admin or Technician role required"}}};
+                }
+                const std::int64_t id = body.value("id", static_cast<std::int64_t>(0));
+                const bool ok = rmm_store_.delete_vault_item(id);
+                if (ok) audit("vault.delete", "vault:" + std::to_string(id), "ok", "");
+                return {ok ? 200 : 400, {{"ok", ok}}};
+            }
+
+            // ---- Fleet Software / AV / Hardware / Patch Inventory Summary ----
+            if (method == "GET" && subpath == "inventory/fleet") {
+                auto inv = rmm_store_.get_fleet_inventory_summary();
+                if (scope != 0) {
+                    auto filter_arr = [&](const char* key) {
+                        nlohmann::json out = nlohmann::json::array();
+                        if (!inv.contains(key) || !inv[key].is_array()) return out;
+                        for (const auto& item : inv[key]) {
+                            const std::string nid = item.value("node_id", std::string{});
+                            if (node_in_tenant_scope(nid, ident)) out.push_back(item);
+                        }
+                        return out;
+                    };
+                    inv["software_items"] = filter_arr("software_items");
+                    inv["av_posture"] = filter_arr("av_posture");
+                    inv["hardware_nodes"] = filter_arr("hardware_nodes");
+                    inv["patch_nodes"] = filter_arr("patch_nodes");
+                }
+                inv["ok"] = true;
+                return {200, inv};
             }
 
             return {404, {{"ok", false}, {"error", "Unknown Fleet Operations endpoint: /api/rmm/" + subpath}}};

@@ -444,6 +444,44 @@ CREATE TABLE IF NOT EXISTS rmm_job_preapprovals (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rmm_job_preapp_job ON rmm_job_preapprovals(job_id, approval_state, revoked, valid_until_epoch);
+CREATE TABLE IF NOT EXISTS rmm_node_meta (
+    node_id TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '',
+    asset_tag TEXT NOT NULL DEFAULT '',
+    serial_number TEXT NOT NULL DEFAULT '',
+    purchase_date TEXT NOT NULL DEFAULT '',
+    warranty_end TEXT NOT NULL DEFAULT '',
+    asset_status TEXT NOT NULL DEFAULT 'active',
+    custom_fields_json TEXT NOT NULL DEFAULT '{}',
+    maintenance_until_epoch INTEGER NOT NULL DEFAULT 0,
+    maintenance_reason TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS rmm_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'article',
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
+    content_md TEXT NOT NULL DEFAULT '',
+    checklist_json TEXT NOT NULL DEFAULT '[]',
+    updated_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_vault (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL DEFAULT 0,
+    node_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    secret_enc TEXT NOT NULL DEFAULT '',
+    totp_secret_enc TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 )SQL";
 
     if (!exec_sql(ddl)) return false;
@@ -3708,6 +3746,516 @@ nlohmann::json RmmStore::list_backup_runs(std::int64_t client_scope_id, int limi
         sqlite3_finalize(st);
     }
     return arr;
+}
+
+namespace {
+std::int64_t current_epoch_sec() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+nlohmann::json row_to_node_meta_json(sqlite3_stmt* st, std::int64_t now_epoch) {
+    const std::int64_t m_until = sqlite3_column_int64(st, 8);
+    nlohmann::json cf = nlohmann::json::object();
+    try {
+        auto parsed = nlohmann::json::parse(col_text(st, 7));
+        if (parsed.is_object()) cf = std::move(parsed);
+    } catch (...) {}
+    return {
+        {"node_id", col_text(st, 0)},
+        {"notes", col_text(st, 1)},
+        {"asset_tag", col_text(st, 2)},
+        {"serial_number", col_text(st, 3)},
+        {"purchase_date", col_text(st, 4)},
+        {"warranty_end", col_text(st, 5)},
+        {"asset_status", col_text(st, 6)},
+        {"custom_fields", std::move(cf)},
+        {"maintenance_until_epoch", m_until},
+        {"maintenance_reason", col_text(st, 9)},
+        {"in_maintenance", m_until > now_epoch},
+        {"updated_at", col_text(st, 10)}
+    };
+}
+} // namespace
+
+nlohmann::json RmmStore::list_node_meta(std::int64_t now_epoch) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json obj = nlohmann::json::object();
+    if (!db_) return obj;
+    if (now_epoch <= 0) now_epoch = current_epoch_sec();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT node_id, notes, asset_tag, serial_number, purchase_date, warranty_end, asset_status, custom_fields_json, maintenance_until_epoch, maintenance_reason, updated_at FROM rmm_node_meta;",
+        -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            auto j = row_to_node_meta_json(st, now_epoch);
+            const std::string nid = j.value("node_id", std::string{});
+            if (!nid.empty()) obj[nid] = std::move(j);
+        }
+        sqlite3_finalize(st);
+    }
+    return obj;
+}
+
+nlohmann::json RmmStore::get_node_meta(const std::string& node_id, std::int64_t now_epoch) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (now_epoch <= 0) now_epoch = current_epoch_sec();
+    nlohmann::json out = {
+        {"node_id", node_id},
+        {"notes", ""},
+        {"asset_tag", ""},
+        {"serial_number", ""},
+        {"purchase_date", ""},
+        {"warranty_end", ""},
+        {"asset_status", "active"},
+        {"custom_fields", nlohmann::json::object()},
+        {"maintenance_until_epoch", 0},
+        {"maintenance_reason", ""},
+        {"in_maintenance", false},
+        {"updated_at", ""}
+    };
+    if (!db_ || node_id.empty()) return out;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT node_id, notes, asset_tag, serial_number, purchase_date, warranty_end, asset_status, custom_fields_json, maintenance_until_epoch, maintenance_reason, updated_at FROM rmm_node_meta WHERE node_id=?;",
+        -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, node_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            out = row_to_node_meta_json(st, now_epoch);
+        }
+        sqlite3_finalize(st);
+    }
+    return out;
+}
+
+bool RmmStore::upsert_node_meta(const std::string& node_id, const nlohmann::json& fields) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || node_id.empty() || !fields.is_object()) return false;
+
+    std::string notes, asset_tag, serial_number, purchase_date, warranty_end, asset_status = "active";
+    std::string cf_json = "{}";
+    std::int64_t m_until = 0;
+    std::string m_reason;
+
+    sqlite3_stmt* sel = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT notes, asset_tag, serial_number, purchase_date, warranty_end, asset_status, custom_fields_json, maintenance_until_epoch, maintenance_reason FROM rmm_node_meta WHERE node_id=?;",
+        -1, &sel, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(sel, 1, node_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(sel) == SQLITE_ROW) {
+            notes = col_text(sel, 0);
+            asset_tag = col_text(sel, 1);
+            serial_number = col_text(sel, 2);
+            purchase_date = col_text(sel, 3);
+            warranty_end = col_text(sel, 4);
+            asset_status = col_text(sel, 5);
+            cf_json = col_text(sel, 6);
+            m_until = sqlite3_column_int64(sel, 7);
+            m_reason = col_text(sel, 8);
+        }
+        sqlite3_finalize(sel);
+    }
+
+    if (fields.contains("notes") && fields["notes"].is_string()) notes = fields["notes"].get<std::string>();
+    if (fields.contains("asset_tag") && fields["asset_tag"].is_string()) asset_tag = fields["asset_tag"].get<std::string>();
+    if (fields.contains("serial_number") && fields["serial_number"].is_string()) serial_number = fields["serial_number"].get<std::string>();
+    if (fields.contains("purchase_date") && fields["purchase_date"].is_string()) purchase_date = fields["purchase_date"].get<std::string>();
+    if (fields.contains("warranty_end") && fields["warranty_end"].is_string()) warranty_end = fields["warranty_end"].get<std::string>();
+    if (fields.contains("asset_status") && fields["asset_status"].is_string()) asset_status = fields["asset_status"].get<std::string>();
+    if (fields.contains("custom_fields")) {
+        if (fields["custom_fields"].is_object()) {
+            cf_json = fields["custom_fields"].dump();
+        } else if (fields["custom_fields"].is_string()) {
+            try {
+                auto parsed = nlohmann::json::parse(fields["custom_fields"].get<std::string>());
+                if (parsed.is_object()) cf_json = parsed.dump();
+            } catch (...) {}
+        }
+    }
+    if (fields.contains("maintenance_until_epoch") && fields["maintenance_until_epoch"].is_number_integer()) {
+        m_until = fields["maintenance_until_epoch"].get<std::int64_t>();
+    }
+    if (fields.contains("maintenance_reason") && fields["maintenance_reason"].is_string()) {
+        m_reason = fields["maintenance_reason"].get<std::string>();
+    }
+
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_node_meta(node_id, notes, asset_tag, serial_number, purchase_date, warranty_end, asset_status, custom_fields_json, maintenance_until_epoch, maintenance_reason, updated_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT(node_id) DO UPDATE SET notes=excluded.notes, asset_tag=excluded.asset_tag, serial_number=excluded.serial_number, "
+        "purchase_date=excluded.purchase_date, warranty_end=excluded.warranty_end, asset_status=excluded.asset_status, "
+        "custom_fields_json=excluded.custom_fields_json, maintenance_until_epoch=excluded.maintenance_until_epoch, "
+        "maintenance_reason=excluded.maintenance_reason, updated_at=excluded.updated_at;",
+        -1, &st, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_text(st, 1, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, notes.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, asset_tag.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, serial_number.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, purchase_date.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, warranty_end.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, asset_status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, cf_json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 9, m_until);
+    sqlite3_bind_text(st, 10, m_reason.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 11, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool RmmStore::set_node_maintenance(const std::string& node_id, std::int64_t until_epoch, const std::string& reason) {
+    nlohmann::json fields = {
+        {"maintenance_until_epoch", std::max<std::int64_t>(0, until_epoch)},
+        {"maintenance_reason", (until_epoch > 0) ? reason : std::string{}}
+    };
+    return upsert_node_meta(node_id, fields);
+}
+
+bool RmmStore::is_node_in_maintenance(const std::string& node_id, std::int64_t now_epoch) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || node_id.empty()) return false;
+    if (now_epoch <= 0) now_epoch = current_epoch_sec();
+    bool active = false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "SELECT maintenance_until_epoch FROM rmm_node_meta WHERE node_id=?;", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, node_id.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            active = (sqlite3_column_int64(st, 0) > now_epoch);
+        }
+        sqlite3_finalize(st);
+    }
+    return active;
+}
+
+nlohmann::json RmmStore::list_docs(std::int64_t org_id_filter) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const std::string today = utc_now_iso().substr(0, 10);
+    const char* sql = (org_id_filter >= 0)
+        ? "SELECT id, org_id, kind, title, category, content_md, checklist_json, updated_by, created_at, updated_at FROM rmm_docs WHERE org_id=? ORDER BY updated_at DESC, id DESC;"
+        : "SELECT id, org_id, kind, title, category, content_md, checklist_json, updated_by, created_at, updated_at FROM rmm_docs ORDER BY updated_at DESC, id DESC;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) == SQLITE_OK) {
+        if (org_id_filter >= 0) sqlite3_bind_int64(st, 1, org_id_filter);
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            nlohmann::json items = nlohmann::json::array();
+            try {
+                auto parsed = nlohmann::json::parse(col_text(st, 6));
+                if (parsed.is_array()) items = std::move(parsed);
+            } catch (...) {}
+            int total = 0, done = 0, overdue = 0;
+            for (const auto& it : items) {
+                if (!it.is_object()) continue;
+                ++total;
+                const bool is_done = it.value("done", false);
+                if (is_done) {
+                    ++done;
+                } else {
+                    const std::string due = it.value("due_at", std::string{});
+                    if (!due.empty() && due.size() >= 10 && due.substr(0, 10) < today) {
+                        ++overdue;
+                    }
+                }
+            }
+            arr.push_back({
+                {"id", sqlite3_column_int64(st, 0)},
+                {"org_id", sqlite3_column_int64(st, 1)},
+                {"kind", col_text(st, 2)},
+                {"title", col_text(st, 3)},
+                {"category", col_text(st, 4)},
+                {"content_md", col_text(st, 5)},
+                {"checklist", std::move(items)},
+                {"checklist_total", total},
+                {"checklist_done", done},
+                {"checklist_overdue", overdue},
+                {"updated_by", col_text(st, 7)},
+                {"created_at", col_text(st, 8)},
+                {"updated_at", col_text(st, 9)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_doc(
+    std::int64_t id,
+    std::int64_t org_id,
+    const std::string& kind,
+    const std::string& title,
+    const std::string& category,
+    const std::string& content_md,
+    const std::string& checklist_json,
+    const std::string& updated_by) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || title.empty()) return 0;
+    const std::string safe_kind = (kind == "template" || kind == "checklist") ? kind : "article";
+    const std::string safe_cat = category.empty() ? "General" : category;
+    std::string safe_chk = "[]";
+    try {
+        auto p = nlohmann::json::parse(checklist_json.empty() ? "[]" : checklist_json);
+        if (p.is_array()) safe_chk = p.dump();
+    } catch (...) {}
+    const std::string now = utc_now_iso();
+
+    if (id > 0) {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_.get(),
+            "UPDATE rmm_docs SET org_id=?, kind=?, title=?, category=?, content_md=?, checklist_json=?, updated_by=?, updated_at=? WHERE id=?;",
+            -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_int64(st, 1, std::max<std::int64_t>(0, org_id));
+        sqlite3_bind_text(st, 2, safe_kind.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, title.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, safe_cat.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, content_md.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 6, safe_chk.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 7, updated_by.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 9, id);
+        const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_docs(org_id, kind, title, category, content_md, checklist_json, updated_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, std::max<std::int64_t>(0, org_id));
+    sqlite3_bind_text(st, 2, safe_kind.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, safe_cat.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, content_md.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, safe_chk.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, updated_by.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? sqlite3_last_insert_rowid(db_.get()) : 0;
+}
+
+bool RmmStore::delete_doc(std::int64_t id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "DELETE FROM rmm_docs WHERE id=?;", -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+nlohmann::json RmmStore::list_vault_items(std::int64_t reveal_id, std::int64_t now_epoch) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    if (now_epoch <= 0) now_epoch = current_epoch_sec();
+    const int rem_sec = 30 - static_cast<int>(now_epoch % 30);
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT id, org_id, node_id, title, username, secret_enc, totp_secret_enc, notes, updated_by, created_at, updated_at FROM rmm_vault ORDER BY title COLLATE NOCASE ASC, id DESC;",
+        -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const std::int64_t vid = sqlite3_column_int64(st, 0);
+            const std::string sec_enc = col_text(st, 5);
+            const std::string totp_enc = col_text(st, 6);
+            const bool has_secret = !sec_enc.empty();
+            std::string secret_out = has_secret ? "••••••••" : "";
+            if (reveal_id > 0 && vid == reveal_id && has_secret) {
+                if (auto plain = rmm::unprotect_secret(sec_enc)) {
+                    secret_out = *plain;
+                } else {
+                    secret_out = "[DECRYPT_ERROR]";
+                }
+            }
+            bool has_totp = !totp_enc.empty();
+            std::string totp_code;
+            if (has_totp) {
+                if (auto plain_seed = rmm::unprotect_secret(totp_enc)) {
+                    if (auto code = rmm::generate_totp_sha1(*plain_seed, now_epoch, 30, 6)) {
+                        totp_code = *code;
+                    }
+                }
+            }
+            arr.push_back({
+                {"id", vid},
+                {"org_id", sqlite3_column_int64(st, 1)},
+                {"node_id", col_text(st, 2)},
+                {"title", col_text(st, 3)},
+                {"username", col_text(st, 4)},
+                {"has_secret", has_secret},
+                {"secret", secret_out},
+                {"has_totp", has_totp},
+                {"totp_code", totp_code},
+                {"totp_remaining_sec", has_totp ? rem_sec : 0},
+                {"notes", col_text(st, 7)},
+                {"updated_by", col_text(st, 8)},
+                {"created_at", col_text(st, 9)},
+                {"updated_at", col_text(st, 10)}
+            });
+        }
+        sqlite3_finalize(st);
+    }
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_vault_item(
+    std::int64_t id,
+    std::int64_t org_id,
+    const std::string& node_id,
+    const std::string& title,
+    const std::string& username,
+    const std::string& plaintext_secret,
+    const std::string& plaintext_totp_secret,
+    const std::string& notes,
+    const std::string& updated_by) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || title.empty()) return 0;
+    const std::string now = utc_now_iso();
+
+    std::string sec_enc = plaintext_secret.empty() ? std::string{} : rmm::protect_secret(plaintext_secret);
+    std::string totp_enc = plaintext_totp_secret.empty() ? std::string{} : rmm::protect_secret(plaintext_totp_secret);
+
+    if (id > 0) {
+        sqlite3_stmt* sel = nullptr;
+        if (sqlite3_prepare_v2(db_.get(), "SELECT secret_enc, totp_secret_enc FROM rmm_vault WHERE id=?;", -1, &sel, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int64(sel, 1, id);
+            if (sqlite3_step(sel) == SQLITE_ROW) {
+                if (plaintext_secret.empty()) sec_enc = col_text(sel, 0);
+                if (plaintext_totp_secret.empty()) totp_enc = col_text(sel, 1);
+            }
+            sqlite3_finalize(sel);
+        }
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_.get(),
+            "UPDATE rmm_vault SET org_id=?, node_id=?, title=?, username=?, secret_enc=?, totp_secret_enc=?, notes=?, updated_by=?, updated_at=? WHERE id=?;",
+            -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_int64(st, 1, std::max<std::int64_t>(0, org_id));
+        sqlite3_bind_text(st, 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, title.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, username.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, sec_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 6, totp_enc.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 7, notes.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 8, updated_by.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 10, id);
+        const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_vault(org_id, node_id, title, username, secret_enc, totp_secret_enc, notes, updated_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?);",
+        -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, std::max<std::int64_t>(0, org_id));
+    sqlite3_bind_text(st, 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, title.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, username.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, sec_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, totp_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, notes.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, updated_by.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? sqlite3_last_insert_rowid(db_.get()) : 0;
+}
+
+bool RmmStore::delete_vault_item(std::int64_t id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "DELETE FROM rmm_vault WHERE id=?;", -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+nlohmann::json RmmStore::get_fleet_inventory_summary() {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json sw_items = nlohmann::json::array();
+    nlohmann::json av_posture = nlohmann::json::array();
+    nlohmann::json hw_nodes = nlohmann::json::array();
+    nlohmann::json patch_nodes = nlohmann::json::array();
+    if (!db_) {
+        return {
+            {"software_items", sw_items},
+            {"av_posture", av_posture},
+            {"hardware_nodes", hw_nodes},
+            {"patch_nodes", patch_nodes}
+        };
+    }
+
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT node_id, kind, payload_json, updated_at FROM rmm_snapshots WHERE kind IN ('inventory.software','security.av_status','inventory.hardware','patch.scan');",
+        -1, &st, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const std::string nid = col_text(st, 0);
+            const std::string kind = col_text(st, 1);
+            const std::string raw = col_text(st, 2);
+            const std::string upd = col_text(st, 3);
+            nlohmann::json payload;
+            try { payload = nlohmann::json::parse(raw); } catch (...) { continue; }
+            if (!payload.is_object()) continue;
+
+            if (kind == "inventory.software") {
+                const auto* arr = (payload.contains("packages") && payload["packages"].is_array()) ? &payload["packages"]
+                    : (payload.contains("software") && payload["software"].is_array()) ? &payload["software"]
+                    : (payload.contains("items") && payload["items"].is_array()) ? &payload["items"] : nullptr;
+                if (arr) {
+                    for (const auto& item : *arr) {
+                        if (!item.is_object()) continue;
+                        sw_items.push_back({
+                            {"node_id", nid},
+                            {"name", item.value("name", item.value("DisplayName", std::string{}))},
+                            {"version", item.value("version", item.value("DisplayVersion", std::string{}))},
+                            {"publisher", item.value("publisher", item.value("Publisher", std::string{}))},
+                            {"source", item.value("source", item.value("manager", std::string{}))},
+                            {"collected_at", upd}
+                        });
+                    }
+                }
+            } else if (kind == "security.av_status") {
+                av_posture.push_back({
+                    {"node_id", nid},
+                    {"collected_at", upd},
+                    {"data", std::move(payload)}
+                });
+            } else if (kind == "inventory.hardware") {
+                hw_nodes.push_back({
+                    {"node_id", nid},
+                    {"collected_at", upd},
+                    {"data", std::move(payload)}
+                });
+            } else if (kind == "patch.scan") {
+                patch_nodes.push_back({
+                    {"node_id", nid},
+                    {"collected_at", upd},
+                    {"data", std::move(payload)}
+                });
+            }
+        }
+        sqlite3_finalize(st);
+    }
+
+    return {
+        {"software_items", std::move(sw_items)},
+        {"av_posture", std::move(av_posture)},
+        {"hardware_nodes", std::move(hw_nodes)},
+        {"patch_nodes", std::move(patch_nodes)}
+    };
 }
 
 } // namespace mass::storage

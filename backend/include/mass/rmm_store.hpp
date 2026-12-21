@@ -295,6 +295,29 @@ public:
     nlohmann::json list_backups(const std::filesystem::path& dest_dir) const;
     nlohmann::json get_storage_stats() const;
 
+    // 13. Device Asset Meta, Maintenance Windows, Docs/Checklists & Encrypted TOTP Vault
+    nlohmann::json list_node_meta(std::int64_t now_epoch = 0);
+    nlohmann::json get_node_meta(const std::string& node_id, std::int64_t now_epoch = 0);
+    bool upsert_node_meta(const std::string& node_id, const nlohmann::json& fields);
+    bool set_node_maintenance(const std::string& node_id, std::int64_t until_epoch, const std::string& reason);
+    bool is_node_in_maintenance(const std::string& node_id, std::int64_t now_epoch = 0);
+
+    nlohmann::json list_docs(std::int64_t org_id_filter = -1);
+    std::int64_t upsert_doc(std::int64_t id, std::int64_t org_id, const std::string& kind,
+                            const std::string& title, const std::string& category,
+                            const std::string& content_md, const std::string& checklist_json,
+                            const std::string& updated_by);
+    bool delete_doc(std::int64_t id);
+
+    nlohmann::json list_vault_items(std::int64_t reveal_id = 0, std::int64_t now_epoch = 0);
+    std::int64_t upsert_vault_item(std::int64_t id, std::int64_t org_id, const std::string& node_id,
+                                   const std::string& title, const std::string& username,
+                                   const std::string& plaintext_secret, const std::string& plaintext_totp_secret,
+                                   const std::string& notes, const std::string& updated_by);
+    bool delete_vault_item(std::int64_t id);
+
+    nlohmann::json get_fleet_inventory_summary();
+
 private:
     bool exec_sql(const char* sql);
     std::filesystem::path db_path_;

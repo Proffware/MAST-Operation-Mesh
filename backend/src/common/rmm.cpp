@@ -12,6 +12,7 @@
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
@@ -2812,6 +2813,71 @@ std::pair<bool, std::string> send_smtp_email(
         return {false, "SMTP DATA rejected (" + std::to_string(dcode) + "): " + dmsg};
     }
     return {true, "Email delivered via " + cfg.host + ":" + port_str + " (" + cfg.tls_mode + ")"};
+}
+
+std::optional<std::string> generate_totp_sha1(
+    const std::string& base32_secret,
+    std::int64_t now_epoch,
+    int step_sec,
+    int digits) {
+    if (step_sec <= 0) step_sec = 30;
+    if (digits < 6 || digits > 8) digits = 6;
+
+    std::string cleaned;
+    cleaned.reserve(base32_secret.size());
+    for (unsigned char c : base32_secret) {
+        if (c == ' ' || c == '-' || c == '\t' || c == '\r' || c == '\n' || c == '=') continue;
+        if (c >= 'a' && c <= 'z') c = static_cast<unsigned char>(c - 'a' + 'A');
+        cleaned.push_back(static_cast<char>(c));
+    }
+    if (cleaned.empty()) return std::nullopt;
+
+    std::vector<std::uint8_t> key;
+    key.reserve((cleaned.size() * 5) / 8 + 1);
+    std::uint32_t buffer = 0;
+    int bits_left = 0;
+    for (char ch : cleaned) {
+        int val = -1;
+        if (ch >= 'A' && ch <= 'Z') val = ch - 'A';
+        else if (ch >= '2' && ch <= '7') val = (ch - '2') + 26;
+        else return std::nullopt;
+        buffer = (buffer << 5) | static_cast<std::uint32_t>(val);
+        bits_left += 5;
+        if (bits_left >= 8) {
+            bits_left -= 8;
+            key.push_back(static_cast<std::uint8_t>((buffer >> bits_left) & 0xFFU));
+        }
+    }
+    if (key.empty()) return std::nullopt;
+
+    if (now_epoch <= 0) {
+        now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    const std::uint64_t counter = static_cast<std::uint64_t>(now_epoch / step_sec);
+    std::uint8_t msg[8];
+    for (int i = 7; i >= 0; --i) {
+        msg[i] = static_cast<std::uint8_t>(counter >> ((7 - i) * 8));
+    }
+
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int dlen = 0;
+    if (!HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), msg, sizeof(msg), digest, &dlen) || dlen < 20) {
+        return std::nullopt;
+    }
+
+    const std::size_t offset = static_cast<std::size_t>(digest[dlen - 1] & 0x0FU);
+    const std::uint32_t bin_code =
+        ((static_cast<std::uint32_t>(digest[offset]) & 0x7FU) << 24) |
+        ((static_cast<std::uint32_t>(digest[offset + 1]) & 0xFFU) << 16) |
+        ((static_cast<std::uint32_t>(digest[offset + 2]) & 0xFFU) << 8) |
+        (static_cast<std::uint32_t>(digest[offset + 3]) & 0xFFU);
+
+    std::uint32_t mod = 1;
+    for (int i = 0; i < digits; ++i) mod *= 10U;
+    std::ostringstream oss;
+    oss << std::setw(digits) << std::setfill('0') << (bin_code % mod);
+    return oss.str();
 }
 
 } // namespace mass::rmm
