@@ -1,12 +1,28 @@
 # Mast Operation Mesh
 
+[![CI](https://github.com/Proffware/MAST-Operation-Mesh/actions/workflows/ci.yml/badge.svg)](https://github.com/Proffware/MAST-Operation-Mesh/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Proffware/MAST-Operation-Mesh?include_prereleases)](https://github.com/Proffware/MAST-Operation-Mesh/releases)
+[![Security Policy](https://img.shields.io/badge/Security-THREAT__MODEL.md-brightgreen)](THREAT_MODEL.md)
+[![Reproducible Builds](https://img.shields.io/badge/Supply_Chain-Reproducible_%26_Verifiable-informational)](docs/REPRODUCIBLE_BUILDS.md)
+
 **Mast Operation Mesh V7.0.0 (`EUS-7.0-rc7`)** is a free, open-source (**GNU AGPLv3**), self-hosted remote monitoring, management (RMM), and local AI orchestration platform built in **C++20** with **SQLite WAL**.
 
 - **No license keys. No subscriptions. No device limits. No phone-home telemetry.**
-- Runs completely offline on your LAN, homelab, or private VPN (Tailscale / WireGuard).
-- Single lightweight native backend (`mass_master`, `mass_node`, `mass-cli`) with an embedded frosted-glass WebUI and companion Android app.
+- Runs completely offline on your LAN, homelab, WireGuard/Tailscale VPN, or optional zero-knowledge `mass_relay` opaque TLS passthrough relay.
+- Single lightweight native backend (`mass_master`, `mass_node`, `mass-cli`, `mass_relay`) with an embedded WebUI and companion Android app.
 
-> **Release Candidate Notice:** `EUS-7.0-rc7` is a release candidate. Windows binaries are currently **unsigned** (some antivirus tools may trigger false positives — inspect the source code or build it yourself). There is no built-in NAT relay yet; for off-LAN access, use your own VPN such as WireGuard or Tailscale (the planned relay design is documented in [`RELAY_ARCHITECTURE_DESIGN.md`](RELAY_ARCHITECTURE_DESIGN.md)).
+> **Security & Verification:** Review [`THREAT_MODEL.md`](THREAT_MODEL.md), [`SECURITY.md`](SECURITY.md), and [`docs/REPRODUCIBLE_BUILDS.md`](docs/REPRODUCIBLE_BUILDS.md). Windows binaries are currently **unsigned** by default; self-hosters can verify upstream Ed25519 + SHA-256 digests offline (`scripts/verify_release.sh` / `.ps1`) and re-sign with their own Azure Artifact Signing or PFX cert via [`.github/workflows/self-host-sign.template.yml`](.github/workflows/self-host-sign.template.yml).
+
+## Quick Start (< 5 Minutes)
+
+- **Docker Compose:**
+  ```sh
+  cp .env.example .env
+  docker compose up -d --build
+  ```
+- **Native Guided Bootstrap:** `./scripts/bootstrap_master.sh` (Linux) or `.\scripts\bootstrap_master.ps1` (Windows PowerShell).
+- **Scoped Agent Onboarding:** Open **+ Add Node** in WebUI, pick Organization / Client / Site / Group, and paste the generated single-use PowerShell or `sh` command (`scripts/install_node.{ps1,sh}`). Join tokens are SHA-256 hashed at rest, revocable, and tenant-bound.
 
 ---
 

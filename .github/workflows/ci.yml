@@ -24,9 +24,25 @@ jobs:
         run: ctest --test-dir backend/build --output-on-failure
       - name: Validate shell scripts syntax
         run: |
-          for f in backend/*.bash backend/*.sh backend/scripts/*.sh; do
+          for f in backend/*.bash backend/*.sh backend/scripts/*.sh scripts/*.sh; do
             if [ -f "$f" ]; then bash -n "$f"; fi
           done
+      - name: Test fail-closed release verifier script
+        run: |
+          set -euo pipefail
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          openssl genpkey -algorithm ED25519 -out "$TMP/k.pem"
+          openssl pkey -in "$TMP/k.pem" -pubout -out "$TMP/k.pub"
+          printf 'hello-mast' > "$TMP/artifact.bin"
+          (cd "$TMP" && sha256sum artifact.bin > SHA256SUMS.txt)
+          openssl pkeyutl -sign -inkey "$TMP/k.pem" -rawin -in "$TMP/SHA256SUMS.txt" -out "$TMP/SHA256SUMS.txt.sig"
+          sh scripts/verify_release.sh --sums "$TMP/SHA256SUMS.txt" --sig "$TMP/SHA256SUMS.txt.sig" --pubkey "$TMP/k.pub" --dir "$TMP"
+          printf 'X' >> "$TMP/artifact.bin"
+          if sh scripts/verify_release.sh --sums "$TMP/SHA256SUMS.txt" --sig "$TMP/SHA256SUMS.txt.sig" --pubkey "$TMP/k.pub" --dir "$TMP"; then
+            echo "ERROR: tampered artifact unexpectedly passed verification!"
+            exit 1
+          fi
 
   backend-windows:
     runs-on: windows-latest
@@ -84,7 +100,9 @@ jobs:
         if: matrix.language == 'cpp'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
-          cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 backend/src/common/crypto.cpp backend/src/common/auth.cpp backend/src/common/db.cpp
+          cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 \
+            backend/src/common/crypto.cpp backend/src/common/auth.cpp backend/src/common/db.cpp \
+            backend/src/common/tunnel_protocol.cpp backend/src/common/rmm.cpp
       - name: Set up JDK 21 for Kotlin CodeQL
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v5
@@ -116,6 +134,28 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Clang & build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - name: Build libFuzzer harnesses with Clang + ASan/UBSan
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S backend -B backend/build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMASS_BUILD_TESTS=OFF -DMASS_BUILD_FUZZERS=ON -DMASS_WERROR=ON
+          cmake --build backend/build-fuzz -j"$(nproc)"
+      - name: Run 10s smoke pass on each fuzz target
+        run: |
+          for f in fuzz_auth_parser fuzz_action_json fuzz_tunnel_frame fuzz_enrollment_csr fuzz_desktop_frame fuzz_ssa_tool_parser; do
+            echo "=== Fuzz smoke: $f ==="
+            "backend/build-fuzz/$f" -max_total_time=10 -runs=50000
+          done
 
   android:
     runs-on: ubuntu-latest

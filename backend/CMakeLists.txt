@@ -21,6 +21,7 @@ option(MASS_BUILD_TESTS "Build unit tests" ON)
 option(MASS_ENABLE_SANITIZERS "Enable ASan + UBSan instrumentation" OFF)
 option(MASS_WERROR "Treat compiler warnings as errors" OFF)
 option(MASS_BUILD_FUZZERS "Build libFuzzer fuzzing harnesses (Clang)" OFF)
+option(MASS_REPRODUCIBLE_BUILD "Enable deterministic/reproducible build flags" OFF)
 
 if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -32,14 +33,22 @@ function(mass_apply_compiler_flags target_name)
         if(MASS_WERROR)
             target_compile_options(${target_name} PRIVATE /WX)
         endif()
+        if(MASS_REPRODUCIBLE_BUILD)
+            target_compile_options(${target_name} PRIVATE /experimental:deterministic)
+            target_link_options(${target_name} PRIVATE /BREPRO)
+        endif()
         if(MASS_ENABLE_SANITIZERS)
             target_compile_options(${target_name} PRIVATE /fsanitize=address)
         endif()
     else()
         target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-            # Avoid GCC 13-15 libstdc++ <regex> false-positive -Wmaybe-uninitialized under -O2 + ASan
             target_compile_options(${target_name} PRIVATE -Wno-maybe-uninitialized)
+        endif()
+        if(MASS_REPRODUCIBLE_BUILD)
+            target_compile_options(${target_name} PRIVATE
+                "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+                "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=.")
         endif()
         if(MASS_WERROR)
             target_compile_options(${target_name} PRIVATE -Werror)
@@ -79,7 +88,8 @@ if(NOT httplib_FOUND)
     FetchContent_Declare(
         httplib
         GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-        GIT_TAG v0.18.1
+        GIT_TAG 5c1a34e766817cf0865ca8bc5af5edeb0f9b2df4 # v0.18.1 exact commit
+        GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(httplib)
 endif()
@@ -101,7 +111,6 @@ function(mass_mark_target_system target_name)
     endif()
 endfunction()
 
-# Treat third-party headers as SYSTEM so strict -Werror on MASS targets never fails inside external headers.
 foreach(_ext_target IN ITEMS httplib::httplib httplib nlohmann_json::nlohmann_json)
     mass_mark_target_system(${_ext_target})
 endforeach()
@@ -112,6 +121,7 @@ add_library(mass_core STATIC
     src/common/auth.cpp
     src/common/rmm.cpp
     src/common/config_schema.cpp
+    src/common/tunnel_protocol.cpp
 )
 
 target_include_directories(mass_core
@@ -156,6 +166,7 @@ add_executable(mass_master
     src/master/webui_server.cpp
     src/master/file_transfer.cpp
     src/master/discovery.cpp
+    src/master/tunnel_manager.cpp
 )
 
 add_custom_command(TARGET mass_master POST_BUILD
@@ -212,6 +223,15 @@ target_link_libraries(mass_cli
 )
 mass_apply_compiler_flags(mass_cli)
 
+add_executable(mass_relay
+    src/relay/main.cpp
+)
+target_link_libraries(mass_relay PRIVATE mass_core)
+mass_apply_compiler_flags(mass_relay)
+if(WIN32)
+    target_link_libraries(mass_relay PRIVATE ws2_32)
+endif()
+
 if(MASS_BUILD_TESTS)
     enable_testing()
     find_package(GTest QUIET)
@@ -239,6 +259,7 @@ if(MASS_BUILD_TESTS)
         tests/test_security_hardening.cpp
         tests/test_rmm_v7.cpp
         tests/test_stage6_0_enrollment.cpp
+        tests/test_tunnel_protocol.cpp
         src/node/shell_session.cpp
         src/node/remote_desktop.cpp
         src/node/pc_control.cpp
@@ -265,7 +286,7 @@ if(MASS_BUILD_TESTS)
 endif()
 
 if(MASS_BUILD_FUZZERS)
-    foreach(fuzz_name IN ITEMS fuzz_auth_parser fuzz_action_json)
+    foreach(fuzz_name IN ITEMS fuzz_auth_parser fuzz_action_json fuzz_tunnel_frame fuzz_enrollment_csr)
         add_executable(${fuzz_name} fuzz/${fuzz_name}.cpp)
         target_link_libraries(${fuzz_name} PRIVATE mass_core)
         if(NOT MSVC)
@@ -273,4 +294,21 @@ if(MASS_BUILD_FUZZERS)
             target_link_options(${fuzz_name} PRIVATE -fsanitize=fuzzer,address,undefined)
         endif()
     endforeach()
+
+    add_executable(fuzz_desktop_frame fuzz/fuzz_desktop_frame.cpp src/node/remote_desktop.cpp)
+    target_link_libraries(fuzz_desktop_frame PRIVATE mass_core)
+    if(WIN32)
+        target_link_libraries(fuzz_desktop_frame PRIVATE user32 gdi32 gdiplus ole32)
+    endif()
+    if(NOT MSVC)
+        target_compile_options(fuzz_desktop_frame PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(fuzz_desktop_frame PRIVATE -fsanitize=fuzzer,address,undefined)
+    endif()
+
+    add_executable(fuzz_ssa_tool_parser fuzz/fuzz_ssa_tool_parser.cpp src/master/ssa_client.cpp)
+    target_link_libraries(fuzz_ssa_tool_parser PRIVATE mass_core httplib::httplib)
+    if(NOT MSVC)
+        target_compile_options(fuzz_ssa_tool_parser PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g)
+        target_link_options(fuzz_ssa_tool_parser PRIVATE -fsanitize=fuzzer,address,undefined)
+    endif()
 endif()

@@ -1,6 +1,8 @@
 # Security Policy & Threat Model — Mast Operation Mesh (`v7.0.0`)
 
-> **Pre-Audit Notice:** Mast Operation Mesh (`mass_master`, `mass_node`, `mass-cli`, WebUI, Windows installer, and Android client) is independently engineered and has **not** undergone an external third-party penetration test or formal security audit. Treat this platform as high-privilege infrastructure: follow least privilege, keep `:8444` and `:8445` on private LANs or encrypted VPNs (WireGuard/Tailscale), and never expose `:6280` directly to the public internet.
+> **Additional Security Documentation:** See [`THREAT_MODEL.md`](THREAT_MODEL.md) (STRIDE matrix & 6 libFuzzer harnesses), [`docs/REPRODUCIBLE_BUILDS.md`](docs/REPRODUCIBLE_BUILDS.md) (offline Ed25519 + SHA-256 verification & self-hosted re-signing template), and [`docs/FUTURE_SCOPE_NOTES.md`](docs/FUTURE_SCOPE_NOTES.md) (deferred macOS & SNMPv3 design).
+
+> **Pre-Audit Notice:** Mast Operation Mesh (`mass_master`, `mass_node`, `mass-cli`, `mass_relay`, WebUI, Windows installer, and Android client) is independently engineered and has **not** undergone an external third-party penetration test or formal security audit. Treat this platform as high-privilege infrastructure: follow least privilege, keep `:8444` and `:8445` on private LANs or encrypted VPNs (WireGuard/Tailscale), and never expose `:6280` directly to the public internet.
 
 ---
 
