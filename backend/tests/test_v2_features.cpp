@@ -130,7 +130,6 @@ TEST(V41HardeningTest, IpRateLimiterEnforcesWindowAndResets) {
     EXPECT_TRUE(limiter.allow("10.0.0.1"));
     EXPECT_TRUE(limiter.allow("10.0.0.1"));
     EXPECT_FALSE(limiter.allow("10.0.0.1"));
-    // Different IP retains independent quota
     EXPECT_TRUE(limiter.allow("10.0.0.2"));
     std::this_thread::sleep_for(std::chrono::milliseconds{1100});
     EXPECT_TRUE(limiter.allow("10.0.0.1"));
@@ -176,7 +175,6 @@ TEST(V41HardeningTest, RotatingLogRotatesFilesAtMaxBytes) {
 }
 
 TEST(V41HardeningTest, SsaParserRepairsBackslashesWrappersAndCloseParams) {
-    // Unescaped Windows backslashes inside <mass_action> JSON
     std::vector<mass::ssa::ExecutedActionRecord> execs;
     const std::string unescaped_reply =
         "<mass_action>{\"target_node_id\":\"WinNode\",\"action\":\"files.write\","
@@ -187,7 +185,6 @@ TEST(V41HardeningTest, SsaParserRepairsBackslashesWrappersAndCloseParams) {
     EXPECT_EQ(actions_win[0].action, "files.write");
     EXPECT_EQ(actions_win[0].params.value("path", ""), "C:\\Users\\every\\Desktop\\note.txt");
 
-    // <tool_call> wrapper + underscore normalization
     const std::string tool_call_reply =
         "<tool_call>{\"function\":{\"name\":\"shell_exec\",\"arguments\":{\"command\":\"dir\"}}}</tool_call>";
     const auto actions_tc = mass::ssa::resolve_proposed_actions(
@@ -196,14 +193,12 @@ TEST(V41HardeningTest, SsaParserRepairsBackslashesWrappersAndCloseParams) {
     EXPECT_EQ(actions_tc[0].action, "shell.exec");
     EXPECT_EQ(actions_tc[0].params.value("command", ""), "dir");
 
-    // Deterministic notepad close uses valid title/process_name params
     const auto close_np = mass::ssa::resolve_proposed_actions("close notepad", "", "WinNode", execs);
     ASSERT_EQ(close_np.size(), 1u);
     EXPECT_EQ(close_np[0].action, "windows.close");
     EXPECT_TRUE(close_np[0].params.contains("title") || close_np[0].params.contains("process_name"));
     EXPECT_FALSE(close_np[0].params.contains("filter"));
 
-    // Base64URL without padding
     const auto dec = mass::crypto::base64_decode("aGVsbG8td29ybGRfMTIz");
     ASSERT_TRUE(dec.has_value());
     EXPECT_EQ(std::string(dec->begin(), dec->end()), "hello-world_123");

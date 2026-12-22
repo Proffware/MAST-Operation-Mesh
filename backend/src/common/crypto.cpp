@@ -203,7 +203,6 @@ derive_e2e_aes256_key(EVP_PKEY *own_priv, EVP_PKEY *peer_pub,
   }
   shared.resize(secret_len);
 
-  // RFC 5869 HKDF-Extract + HKDF-Expand (single 32-byte block)
   std::array<uint8_t, 32> zero_salt{};
   std::span<const uint8_t> salt_span =
       salt.empty()
@@ -374,7 +373,6 @@ std::string generate_nonce_hex(std::size_t num_bytes) {
 
 std::string generate_pair_code_6digit() {
   uint32_t value = 0;
-  // Rejection sampling to avoid modulo bias
   constexpr uint32_t limit = (UINT32_MAX / 1000000U) * 1000000U;
   do {
     if (RAND_bytes(reinterpret_cast<uint8_t *>(&value), sizeof(value)) != 1) {
@@ -1216,7 +1214,6 @@ issue_node_mtls_certificate(const std::string &ca_cert_pem,
   }
   X509_set_version(cert.get(), 2);
 
-  // Random positive 128-bit serial number
   std::array<unsigned char, 16> serial_bytes{};
   if (RAND_bytes(serial_bytes.data(), static_cast<int>(serial_bytes.size())) != 1) {
     secure_zero_string(exported->private_pem);
@@ -1396,7 +1393,6 @@ int verify_tls_chain_against_pinned_ca(void *x509_store_ctx_ptr,
     return 0;
   }
 
-  // Locate the pinned CA certificate inside the peer-presented certificate chain
   X509 *matched_ca = nullptr;
   STACK_OF(X509) *untrusted = X509_STORE_CTX_get0_untrusted(xctx);
   if (untrusted) {
@@ -1412,7 +1408,6 @@ int verify_tls_chain_against_pinned_ca(void *x509_store_ctx_ptr,
       }
     }
   }
-  // Also allow direct self-signed CA pin match if leaf itself is the pinned cert
   if (!matched_ca) {
     const std::string leaf_hex = x509_sha256_compact_hex(leaf);
     if (!leaf_hex.empty() && constant_time_equals(leaf_hex, expected_hex)) {
@@ -1425,7 +1420,6 @@ int verify_tls_chain_against_pinned_ca(void *x509_store_ctx_ptr,
     return 0;
   }
 
-  // Build an isolated trust store containing ONLY the pinned CA certificate
   std::unique_ptr<X509_STORE, X509StoreDeleter> store(X509_STORE_new());
   std::unique_ptr<X509_STORE_CTX, X509StoreCtxDeleter> verify_ctx(X509_STORE_CTX_new());
   if (!store || !verify_ctx || X509_STORE_add_cert(store.get(), matched_ca) != 1) {
@@ -1450,7 +1444,6 @@ int verify_tls_chain_against_pinned_ca(void *x509_store_ctx_ptr,
     return 0;
   }
 
-  // Verify server leaf identity: must be CN=mass-master (prevents compromised worker node MITM)
   std::string leaf_cn;
   if (X509_NAME *subj = X509_get_subject_name(leaf)) {
     const int idx = X509_NAME_get_index_by_NID(subj, NID_commonName, -1);
@@ -1600,7 +1593,6 @@ SignedNodeCert sign_node_csr_mtls_certificate(
     return res;
   }
 
-  // Enforce ECDSA P-256 public key in CSR (reject weak RSA or unsupported curves)
   if (EVP_PKEY_base_id(req_pub.get()) != EVP_PKEY_EC) {
     res.error = "CSR public key must be ECDSA P-256";
     return res;
@@ -1614,13 +1606,11 @@ SignedNodeCert sign_node_csr_mtls_certificate(
     return res;
   }
 
-  // Verify Proof-of-Possession signature on CSR
   if (X509_REQ_verify(req.get(), req_pub.get()) != 1) {
     res.error = "CSR Proof-of-Possession signature verification failed";
     return res;
   }
 
-  // If CSR specifies a CN, it MUST match authoritative_node_id (prevents cross-node CSR substitution)
   if (X509_NAME *req_subj = X509_REQ_get_subject_name(req.get())) {
     const int idx = X509_NAME_get_index_by_NID(req_subj, NID_commonName, -1);
     if (idx >= 0) {
@@ -1642,7 +1632,6 @@ SignedNodeCert sign_node_csr_mtls_certificate(
     }
   }
 
-  // Build authoritative X.509 v3 leaf certificate (ignoring any untrusted extensions from CSR)
   raii::X509Ptr cert(X509_new());
   if (!cert) {
     res.error = "Failed to allocate X509 structure";
@@ -1789,7 +1778,6 @@ bool restrict_private_key_file_permissions(const std::filesystem::path &path,
     return false;
   }
 
-  // 1. Build NT AUTHORITY\SYSTEM SID
   BYTE sys_sid_buf[SECURITY_MAX_SID_SIZE]{};
   DWORD sys_sid_size = sizeof(sys_sid_buf);
   if (!CreateWellKnownSid(WinLocalSystemSid, nullptr, sys_sid_buf, &sys_sid_size)) {
@@ -1798,7 +1786,6 @@ bool restrict_private_key_file_permissions(const std::filesystem::path &path,
   }
   PSID sys_sid = reinterpret_cast<PSID>(sys_sid_buf);
 
-  // 2. Query current process / service account SID
   HANDLE hToken = nullptr;
   if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
     if (error_out) *error_out = "OpenProcessToken failed";
@@ -1817,7 +1804,6 @@ bool restrict_private_key_file_permissions(const std::filesystem::path &path,
     return false;
   }
 
-  // 3. Build explicit PROTECTED DACL granting ONLY SYSTEM + current/service account
   std::array<EXPLICIT_ACCESSW, 2> ea{};
   ULONG ea_count = 0;
 
@@ -1969,7 +1955,6 @@ bool write_private_key_file_restricted(const std::filesystem::path &path,
     if (error_out) *error_out = "MoveFileExW failed (" + std::to_string(GetLastError()) + ")";
     return false;
   }
-  // Ensure protected DACL is also enforced on the final path
   if (!restrict_private_key_file_permissions(path, error_out)) {
     std::filesystem::remove(path, ec);
     return false;
@@ -2073,7 +2058,6 @@ bool verify_private_key_file_restricted(const std::filesystem::path &path,
         if (EqualSid(sid, sys_sid)) {
           has_system = true;
         } else if (cur_user_sid && EqualSid(sid, cur_user_sid)) {
-          // Allowed: current process owner/service account
         } else {
           has_unauthorized_sid = true;
         }

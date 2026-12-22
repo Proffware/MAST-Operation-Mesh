@@ -92,9 +92,7 @@ object MassKeystoreManager {
                 kpg.generateKeyPair()
                 return ks.getEntry(KEY_ALIAS, null) as KeyStore.PrivateKeyEntry
             } catch (_: StrongBoxUnavailableException) {
-                // Device lacks StrongBox HSM; cleanly fall back to hardware TEE
             } catch (_: Throwable) {
-                // Retry without StrongBox or auth flags below if device lacks TEE/auth support
             }
         }
 

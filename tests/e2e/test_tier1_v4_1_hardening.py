@@ -52,7 +52,6 @@ class TestTier1V41Hardening(unittest.TestCase):
             timeout=30.0,
         )
         self.assertEqual(res.status, 413, f"Expected HTTP 413 for >8 MiB payload, got {res.status}")
-        # Ensure Master remains healthy afterwards
         health = self.client.health()
         self.assertEqual(health.status, 200, health.text)
 
@@ -182,7 +181,6 @@ class TestTier1V41Hardening(unittest.TestCase):
                 timeout=30.0,
             )
             self.assertEqual(res1.status, 200, res1.text)
-            # While upload is mid-flight, final file must NOT appear until Finalize=1
             self.assertFalse(orig_path.exists())
             self.assertTrue((target_dir / "multi_chunk_test.bin.masspart").exists())
 
@@ -297,14 +295,12 @@ class TestTier1V41Hardening(unittest.TestCase):
             self.assertIn(marker, out_file.read_text(encoding="utf-8", errors="replace"))
 
     def test_v41_10_node_delete_and_si_context_capacity(self) -> None:
-        # 1. Verify SI models expose expanded context window (>= 32768)
         models_res = self.client.signed_request("GET", "/v1/ssa/models")
         self.assertEqual(models_res.status, 200, models_res.text)
         models = models_res.require_json().get("models", [])
         if models:
             self.assertGreaterEqual(int(models[0].get("context_window", 0)), 32768, models[0])
 
-        # 2. Deleting an unknown node returns 404
         missing_res = self.client.signed_request(
             "POST",
             "/v1/nodes/delete",
@@ -312,7 +308,6 @@ class TestTier1V41Hardening(unittest.TestCase):
         )
         self.assertEqual(missing_res.status, 404, missing_res.text)
 
-        # 3. Register an ephemeral node via mTLS and delete it via /v1/nodes/delete
         assert self.cluster.pki is not None
         import http.client, json as _json, ssl as _ssl, subprocess as _sp
         ephem_id = f"ephem-del-{uuid.uuid4().hex[:6]}"

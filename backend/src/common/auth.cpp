@@ -15,7 +15,6 @@ std::string NonceStore::issue() {
 
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = std::chrono::steady_clock::now();
-    // Prune expired entries opportunistically
     for (auto it = nonces_.begin(); it != nonces_.end();) {
         if (it->second.expires_at <= now) {
             it = nonces_.erase(it);
@@ -46,7 +45,6 @@ bool NonceStore::consume(const std::string& nonce) {
 
     const auto now = std::chrono::steady_clock::now();
     const bool not_expired = (it->second.expires_at > now);
-    // Strict replay protection: erase immediately on lookup regardless of outcome
     nonces_.erase(it);
     return not_expired;
 }
@@ -159,7 +157,6 @@ AuthVerifyResult verify_request_signature(
         return {false, 401, "Missing X-MASS-Nonce or X-MASS-Signature header"};
     }
 
-    // Consume nonce immediately (single-use replay protection)
     if (!nonce_store.consume(header_nonce)) {
         return {false, 401, "Invalid, expired, or already used X-MASS-Nonce"};
     }

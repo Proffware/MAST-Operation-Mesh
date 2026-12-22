@@ -206,7 +206,6 @@ std::string find_local_gguf_model(const LlamaCppConfig& cfg) {
     }
   }
 
-  // Fallback: inspect Ollama blob store for a raw GGUF weight blob (> 100 MB with GGUF magic header)
   std::vector<std::filesystem::path> ollama_blobs;
 #ifdef _WIN32
   const std::string up = read_env_str_local("USERPROFILE");
@@ -295,12 +294,10 @@ std::string format_clean_model_display_name(const std::string& raw_id) {
   if (last_slash != std::string::npos) {
     base = base.substr(last_slash + 1);
   }
-  // Strip any @sha256:... digest suffix
   const auto at_pos = base.find("@sha256:");
   if (at_pos != std::string::npos) {
     base = base.substr(0, at_pos);
   }
-  // Strip .gguf extension (case-insensitive)
   if (base.size() > 5 && lowercase_ascii_copy(base.substr(base.size() - 5)) == ".gguf") {
     base = base.substr(0, base.size() - 5);
   }
@@ -613,8 +610,6 @@ std::string strip_think_blocks(const std::string &text) {
   return out;
 }
 
-// Extracts substring between `prefix` and the LAST or FIRST occurrence of
-// `suffix` after `prefix`.
 bool extract_between(const std::string &text, const std::string &prefix,
                      const std::string &suffix, std::string &out,
                      std::size_t search_from = 0,
@@ -632,8 +627,6 @@ bool extract_between(const std::string &text, const std::string &prefix,
   return true;
 }
 
-// Extracts target node from "On node '<node_id>'" if present; otherwise falls
-// back to default_node_id.
 std::string resolve_target_node(const std::string &user_query,
                                 const std::string &default_node_id) {
   static const std::regex node_re(R"([Oo]n\s+node\s+['"]([^'"]+)['"])");
@@ -837,7 +830,6 @@ std::string repair_json_unescaped_backslashes(const std::string &raw) {
       out.push_back(raw[i++]);
       continue;
     }
-    // Locate the closing quote of this JSON string token.
     out.push_back('"');
     ++i;
     const std::size_t tok_start = i;
@@ -845,7 +837,6 @@ std::string repair_json_unescaped_backslashes(const std::string &raw) {
     while (tok_end < raw.size()) {
       const char tc = raw[tok_end];
       if (tc == '\\' && tok_end + 1 < raw.size()) {
-        // Check preceding backslash parity to distinguish escaped quotes from trailing path separators.
         tok_end += 2;
         continue;
       }
@@ -863,7 +854,6 @@ std::string repair_json_unescaped_backslashes(const std::string &raw) {
         tok.size() >= 3 && tok[0] == '\\' && tok[1] == '\\' && tok[2] != '\\';
 
     if (is_unescaped_win_drive || is_unescaped_unc) {
-      // Treat single backslashes inside unescaped Windows/UNC path strings as literals.
       for (std::size_t j = 0; j < tok.size(); ++j) {
         if (tok[j] == '\\') {
           if (j + 1 < tok.size() && tok[j + 1] == '\\') {
@@ -976,7 +966,6 @@ void collect_actions_from_json(const nlohmann::json &j_in,
   if (!j_in.is_object())
     return;
 
-  // Unwrap OpenAI/Ollama {"function":{"name":...,"arguments":...}} wrapper
   if (j_in.contains("function") && j_in["function"].is_object() &&
       !j_in.contains("action")) {
     nlohmann::json unwrapped = j_in["function"];
@@ -1096,7 +1085,6 @@ parse_llm_action_blocks(const std::string &llm_answer,
   scan_tag("<function_call>", "</function_call>");
   if (!out.empty()) return out;
 
-  // Fallback 1: scan fenced ```json ... ``` or ``` ... ``` blocks for known MASS action JSON
   std::size_t pos = 0;
   while (pos < clean.size()) {
     const auto fence_start = clean.find("```", pos);
@@ -1118,8 +1106,6 @@ parse_llm_action_blocks(const std::string &llm_answer,
   }
   if (!out.empty()) return out;
 
-  // Fallback 2 removed: bare JSON objects inside LLM prose are no longer scraped as tool calls
-  // to prevent indirect prompt injection from quoted log/file content.
   return out;
 }
 
@@ -1284,7 +1270,6 @@ std::vector<ProposedAction> resolve_proposed_actions(
     }
   }
 
-  // If a single-step action already ran in this turn, inspect follow-up LLM blocks if provided, else stop.
   if (!turn_executed_actions.empty()) {
     return parse_llm_action_blocks(llm_answer, target_node);
   }
@@ -1931,10 +1916,8 @@ std::vector<LocalModelInfo> discover_local_models() {
     return added_any;
   };
 
-  // 1. Local Ollama (:11434)
   probe_ollama_endpoint("http://127.0.0.1:11434");
 
-  // 2. llama.cpp (:18080, :8080), LM Studio (:1234), vLLM/OpenAI (:8000) + custom endpoints
   auto probe_openai_compat = [&](const std::string &endpoint_url,
                                  const std::string &default_runtime) {
     const auto parsed = parse_http_endpoint(endpoint_url);
@@ -2069,7 +2052,6 @@ std::vector<LocalModelInfo> discover_local_models() {
     }
   }
 
-  // If no llama.cpp model was detected and auto-start is enabled, try starting llama-server once and re-probe
   bool has_llama = false;
   for (const auto &m : models) {
     if (m.runtime == "llama.cpp") { has_llama = true; break; }
@@ -2857,7 +2839,6 @@ SsaQueryResponse stream_local_model(
   const bool want_images = !images_b64.empty();
   auto attempt = run_attempt(true, want_images);
   if (!attempt.second.ok && attempt.first == 400) {
-    // Either model does not support native tools or does not support vision images
     const std::string err_low = to_lower_ascii(attempt.second.error);
     if (err_low.find("tool") != std::string::npos) {
       attempt = run_attempt(false, want_images);

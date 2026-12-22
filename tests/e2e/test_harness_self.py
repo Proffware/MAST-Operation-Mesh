@@ -195,16 +195,13 @@ class TestLiveIsolatedCluster(unittest.TestCase):
             )
             self.assertEqual(cluster.is_running(), {"master": True, "node": True})
 
-            # 1. Challenge endpoint returns 64-hex nonce
             unpaired = cluster.create_portal_client()
             nonce = unpaired.get_challenge()
             self.assertRegex(nonce, r"^[0-9a-f]{64}$")
 
-            # 2. Missing auth on /v1/health -> 401
             unauth_resp = unpaired.unsigned_request("GET", "/v1/health")
             self.assertEqual(unauth_resp.status, 401)
 
-            # 3. Pair primary client; second pair attempt with pre-issued code -> 409
             code1 = cluster.generate_pair_code()
             code2 = cluster.generate_pair_code()
             client = cluster.create_portal_client()
@@ -214,7 +211,6 @@ class TestLiveIsolatedCluster(unittest.TestCase):
             conflict_resp = second_client.pair(code2)
             self.assertEqual(conflict_resp.status, 409)
 
-            # 4. Signed /v1/health & /v1/nodes -> 200 and node online
             health_resp = client.health()
             self.assertEqual(health_resp.status, 200, health_resp.text)
             health_json = health_resp.require_json()
@@ -224,14 +220,12 @@ class TestLiveIsolatedCluster(unittest.TestCase):
             online_node = cluster.wait_for_node_online(client, node_id="e2e-self-node", timeout=15.0)
             self.assertEqual(online_node.get("status"), "online")
 
-            # 5. Replay protection: reusing a consumed nonce returns 401
             reused_nonce = client.get_challenge()
             first_use = client.signed_request("GET", "/v1/health", nonce=reused_nonce)
             self.assertEqual(first_use.status, 200)
             replay_use = client.signed_request("GET", "/v1/health", nonce=reused_nonce)
             self.assertEqual(replay_use.status, 401)
 
-            # 6. Tampered signature returns 401
             fresh_nonce = client.get_challenge()
             valid_sig = client.sign_canonical("GET", "/v1/health", fresh_nonce, "")
             tampered_bytes = bytearray(base64.b64decode(valid_sig))
@@ -242,7 +236,6 @@ class TestLiveIsolatedCluster(unittest.TestCase):
             )
             self.assertEqual(tampered_resp.status, 401)
 
-            # 7. Node mTLS direct client: /node/exec and /node/files/{write,read}
             node_cli = cluster.create_node_client()
             exec_resp = node_cli.exec("echo MASS_E2E_OK")
             self.assertEqual(exec_resp.status, 200, exec_resp.text)
@@ -260,11 +253,9 @@ class TestLiveIsolatedCluster(unittest.TestCase):
             decoded = base64.b64decode(read_json["content_b64"])
             self.assertEqual(decoded, payload_bytes)
 
-            # 8. Node mTLS rejects connection without client certificate
             rejected, detail = node_cli.probe_without_client_cert()
             self.assertTrue(rejected, f"Expected mTLS rejection without client cert, got: {detail}")
 
-            # 9. Revoke device and verify create_paired_client() re-pairs cleanly
             cluster.revoke_device()
             repaired_client = cluster.create_paired_client()
             repaired_health = repaired_client.health()

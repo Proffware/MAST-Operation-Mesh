@@ -81,7 +81,6 @@ class TestTier2F5NodeApi(unittest.TestCase):
                 self._assert_action_schema(data)
                 self.assertFalse(data["ok"])
 
-        # Omitted or null params defaults to {} -> succeeds for parameterless actions
         for payload in (
             {"action": "windows.list"},
             {"action": "windows.list", "params": None},
@@ -94,7 +93,6 @@ class TestTier2F5NodeApi(unittest.TestCase):
                 self._assert_action_schema(data_ok, expected_action=payload["action"])
                 self.assertTrue(data_ok["ok"])
 
-        # Omitted params on action with required params returns 400
         resp_req = self.node_client.request("POST", "/node/action", json_body={"action": "files.read"})
         self.assertEqual(resp_req.status, 400, resp_req.text)
         self.assertFalse(resp_req.require_json()["ok"])
@@ -103,7 +101,6 @@ class TestTier2F5NodeApi(unittest.TestCase):
         rejected_no_cert, detail = self.node_client.probe_without_client_cert()
         self.assertTrue(rejected_no_cert, f"Expected mTLS rejection without cert: {detail}")
 
-        # Generate an unrelated PKI client cert not signed by this cluster's CA
         rogue_dir = self.cluster.sandbox_dir / f"rogue_pki_{uuid.uuid4().hex[:6]}"
         rogue_pki = generate_test_pki(rogue_dir)
         assert self.cluster.pki is not None
@@ -163,7 +160,6 @@ class TestTier2F5NodeApi(unittest.TestCase):
         self.assertEqual(read_miss.status, 404, read_miss.text)
         self.assertIn("error", read_miss.require_json())
 
-        # SHA-256 mismatch on /node/files/write -> 400
         payload = b"MASSPORTAL_LEGACY_CHECK"
         b64 = base64.b64encode(payload).decode("ascii")
         target = self.cluster.sandbox_dir / f"legacy_{uuid.uuid4().hex[:6]}.txt"
@@ -175,7 +171,6 @@ class TestTier2F5NodeApi(unittest.TestCase):
         self.assertEqual(bad_sha_resp.status, 400, bad_sha_resp.text)
         self.assertFalse(target.exists())
 
-        # Valid write + read roundtrip -> 200
         write_ok = self.node_client.files_write(str(target), payload)
         self.assertEqual(write_ok.status, 200, write_ok.text)
         self.assertEqual(write_ok.require_json()["status"], "written")

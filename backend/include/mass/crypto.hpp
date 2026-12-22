@@ -61,7 +61,6 @@ bool verify_ecdsa_p256(
     std::span<const uint8_t> signature_der);
 bool is_valid_ecdsa_p256_public_key_pem(const std::string& public_key_pem);
 
-// E2E payload encryption: ECDH P-256 + HKDF-SHA256 + AES-256-GCM
 struct E2eEnvelopeResult {
     std::string envelope_json;
     std::string ephemeral_priv_pem;
@@ -96,7 +95,6 @@ E2eDecryptResult decrypt_e2e_envelope_p256_aes_gcm(
     const std::string& aad,
     const std::string& salt = "");
 
-// Expects const SSL* as void*
 std::string extract_peer_cert_cn(const void* ssl_ptr);
 
 std::optional<std::string> cert_sha256_fingerprint_colon(const std::string& cert_pem);
@@ -146,19 +144,12 @@ struct TlsCaPinContext {
     std::string error;
 };
 
-// Normalize 64-hex SHA-256 fingerprint (strips colons/spaces, lowercases; returns empty if not 64 hex chars).
 std::string normalize_sha256_hex(std::string_view input);
 
-// OpenSSL SSL_CTX_set_cert_verify_callback enforcing pinned CA SHA-256 INSIDE the TLS handshake.
-// Expects X509_STORE_CTX* and TlsCaPinContext*. Returns 1 ONLY if peer chain contains the pinned CA
-// AND the server leaf certificate verifies cryptographically against ONLY that pinned CA.
 int verify_tls_chain_against_pinned_ca(void* x509_store_ctx_ptr, void* tls_ca_pin_ctx_ptr);
 
-// Node-side ECDSA P-256 key generation + PKCS#10 CSR (CN == node_id). Private key never leaves node.
 GeneratedNodeCsr generate_node_key_and_csr(const std::string& node_id);
 
-// Master-side CSR signing (max CSR size 16 KiB, verifies PoP & EC P-256 key, ignores untrusted CSR extensions,
-// enforces authoritative CN == node_id, CA:FALSE, and short validity 1..180 days, default 90).
 SignedNodeCert sign_node_csr_mtls_certificate(
     const std::string& ca_cert_pem,
     const std::string& ca_key_pem,
@@ -171,15 +162,12 @@ SignedNodeCert sign_node_csr_mtls_certificate(
 bool cert_matches_private_key(const std::string& cert_pem, const std::string& private_key_pem);
 std::optional<int> cert_validity_days(const std::string& cert_pem);
 
-// Restricts private key file ACL: Windows = PROTECTED_DACL granting ONLY SYSTEM + current/service account;
-// POSIX = chmod 0600. Fails closed on error.
 bool restrict_private_key_file_permissions(const std::filesystem::path& path, std::string* error_out = nullptr);
 bool write_private_key_file_restricted(const std::filesystem::path& path, const std::string& content, std::string* error_out = nullptr);
 bool verify_private_key_file_restricted(const std::filesystem::path& path, std::string* detail_out = nullptr);
 
 bool is_reserved_controller_cn(std::string_view cn);
 
-// Legacy server-side keygen fallback (gated behind --unsafe-server-keygen in mass-cli; shortened to 90 days default).
 IssuedNodeCert issue_node_mtls_certificate(
     const std::string& ca_cert_pem,
     const std::string& ca_key_pem,
@@ -188,7 +176,6 @@ IssuedNodeCert issue_node_mtls_certificate(
     const std::vector<std::string>& extra_dns = {},
     int valid_days = 90);
 
-// Android Key Attestation OID 1.3.6.1.4.1.11129.2.1.17
 struct AttestationVerifyResult {
     bool ok = false;
     int security_level = -1; // 0 = Software, 1 = TEE, 2 = StrongBox

@@ -44,7 +44,6 @@ std::filesystem::path find_sibling_master_binary() {
 
 } // namespace
 
-// Mast Operation Mesh is free, open source (GNU AGPLv3), with no license key and no device limit.
 TEST(OpenSourceNoLicenseTest, UnlimitedNodeRegistrationAccepts1000Nodes) {
     const auto temp_db = std::filesystem::temp_directory_path() / "mass_test_1000_nodes.db";
     std::error_code ec;
@@ -67,7 +66,6 @@ TEST(OpenSourceNoLicenseTest, UnlimitedNodeRegistrationAccepts1000Nodes) {
                 "pk-" + std::to_string(i),
                 ""
             };
-            // Even if a legacy caller passes deprecated max_nodes=16, ZERO quota limit is enforced.
             const int legacy_arg = (i % 2 == 0) ? 16 : 0;
             ASSERT_EQ(db.register_or_update_node(n, legacy_arg), mass::storage::NodeRegisterResult::Registered)
                 << "Failed to register node #" << i << " (device count must be unlimited)";
@@ -93,15 +91,12 @@ TEST(OpenSourceNoLicenseTest, MasterIgnoresMissingAndLegacyExpiredLicenseFiles) 
     ASSERT_TRUE(std::filesystem::create_directories(dir_no_lic, ec));
     ASSERT_TRUE(std::filesystem::create_directories(dir_legacy, ec));
 
-    // Write a corrupt + expired legacy license.mass to verify it is SILENTLY ignored (never rejected!)
     {
         std::ofstream ofs(dir_legacy / "license.mass", std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(ofs.is_open());
         ofs << R"({"payload":{"master_machine_id":"wrong-hw","max_nodes":1,"expires_at":"2020-01-01T00:00:00Z"},"signature":"INVALID"})";
     }
 
-    // Run 1: No license.mass at all — must pass boot banner & initialize DB without LICENSE ERROR.
-    // Point --cert to a missing path so mass_master exits promptly at TLS cert check (proving mTLS device auth stays enforced).
     const std::string master_utf8 = mass::node::path_to_utf8(master_bin);
     {
         const auto db_path = dir_no_lic / "boot_test.db";
@@ -120,7 +115,6 @@ TEST(OpenSourceNoLicenseTest, MasterIgnoresMissingAndLegacyExpiredLicenseFiles) 
             << "mass_master should reach SQLite schema initialization without any license file";
     }
 
-    // Run 2: Expired/tampered legacy license.mass + deprecated --license / --pubkey CLI flags — silently ignored!
     {
         const auto db_path = dir_legacy / "boot_legacy.db";
         const std::string cmd = "\"" + master_utf8 +
@@ -140,7 +134,6 @@ TEST(OpenSourceNoLicenseTest, MasterIgnoresMissingAndLegacyExpiredLicenseFiles) 
             << "mass_master should initialize SQLite DB even when a legacy expired license.mass is present";
     }
 
-    // Host identity module remains intact strictly for host identification (offline, zero license coupling)
     EXPECT_FALSE(mass::hw::get_master_machine_id().empty());
 
     std::filesystem::remove_all(tmp_root, ec);

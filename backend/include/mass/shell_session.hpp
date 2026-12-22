@@ -18,7 +18,6 @@ struct ShellExecResult {
     std::string error;
 };
 
-// Preserves working directory across commands; passes sudo password via stdin without logging.
 class ShellSession {
 public:
     explicit ShellSession(std::string initial_cwd = "");

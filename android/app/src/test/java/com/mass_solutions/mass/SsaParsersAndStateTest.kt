@@ -343,9 +343,7 @@ class SsaParsersAndStateTest {
         assertEquals("act_step_2", updated.pendingSsaActions[0].actionId)
         assertEquals("approved", updated.localAiMessages[0].pendingActions[0].status)
         assertEquals(2, updated.localAiMessages.size)
-        // Deduplicated executed action (actionResult + executedActions share act_step_1)
         assertEquals(1, updated.localAiMessages[1].executedActions.size)
-        // Newly queued step 2 appears on the new assistant message for approval
         assertEquals(1, updated.localAiMessages[1].pendingActions.size)
         assertEquals("act_step_2", updated.localAiMessages[1].pendingActions[0].actionId)
     }
@@ -663,7 +661,6 @@ class SsaParsersAndStateTest {
             assertEquals("pending", next.localAiMessages[0].pendingActions[0].status)
         }
 
-        // Valid empty array explicitly resolves pending actions
         val validEmpty = parseSsaApprovalsResponse("""{"full_access":false,"pending_actions":[]}""")
         assertNotNull(validEmpty.pendingActions)
         assertTrue(validEmpty.pendingActions!!.isEmpty())
@@ -903,7 +900,6 @@ class SsaParsersAndStateTest {
         assertEquals("Model timed out", queryParsed.answer)
         assertFalse(queryParsed.requiresApproval)
 
-        // Blank error string must NOT trigger error status
         val queryEmptyErr = parseSsaQueryResponse("""{"answer":"OK","error":""}""")
         assertEquals("completed", queryEmptyErr.status)
         assertEquals("OK", queryEmptyErr.answer)

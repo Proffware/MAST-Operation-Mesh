@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# ============================================================================
-# MASS Backend — All-In-One Zero-Setup (LAN + 4G/5G Auto-Tunnel + 30/60 FPS)
-# End user runs ONE command — no extra apps, no router port-forwarding, no accounts!
-# ============================================================================
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,7 +66,6 @@ echo "============================================================"
 echo " MASS Backend V${MASS_VER} — All-In-One (LAN + 4G/5G + 0.2ms Touch)"
 echo "============================================================"
 
-# 1. Dependencies
 PREBUILT_READY=0
 if [[ -x "${BUILD_DIR}/mass_master" && -x "${BUILD_DIR}/mass_node" ]] && [[ "${SKIP_BUILD}" -eq 1 || ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
     PREBUILT_READY=1
@@ -102,7 +97,6 @@ if [[ "${SKIP_DEPS}" -eq 0 ]]; then
     fi
 fi
 
-# 2. Build & Unit Tests
 if [[ "${PREBUILT_READY}" -eq 1 ]]; then
     echo "[2/7] Using prebuilt MASS Backend V${MASS_VER} binaries in ${BUILD_DIR}."
 else
@@ -116,7 +110,6 @@ else
     ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=ignore
 fi
 
-# 3. Collect ALL local IPv4 addresses + Tailscale IP for SAN
 ALL_IPS="$(hostname -I 2>/dev/null || echo '127.0.0.1')"
 LAN_IP="$(echo "${ALL_IPS}" | awk '{print $1}')"
 [[ -z "${LAN_IP}" ]] && LAN_IP="127.0.0.1"
@@ -194,10 +187,8 @@ else
     echo "[3/7] Valid X.509 v3 SAN certificates verified."
 fi
 
-# 4. Open-source confirmation (free, open source, no license key, no device limit)
 echo "[4/7] Free, open source (GNU AGPLv3) — no license key, no device limit."
 
-# 5. Stop stale processes, fix permissions, open firewall
 echo "[5/7] Stopping stale processes & opening port ${PORTAL_PORT}..."
 sudo systemctl stop mass-master mass-node mass-tunnel >/dev/null 2>&1 || true
 sudo pkill -9 mass_master >/dev/null 2>&1 || true
@@ -224,7 +215,6 @@ if [[ -n "${MASS_REMOTE_URL:-}" ]]; then
     EXTRA_MASTER_FLAGS="${EXTRA_MASTER_FLAGS} --remote-url ${MASS_REMOTE_URL}"
 fi
 if [[ -n "${MASS_CF_ACCESS_CLIENT_ID:-}" && -n "${MASS_CF_ACCESS_CLIENT_SECRET:-}" ]]; then
-    # Store CF Access credentials in a 0600 EnvironmentFile instead of world-readable systemd ExecStart / /proc/cmdline
     MASTER_ENV_FILE="${CERTS_DIR}/master.env"
     umask 077
     printf 'MASS_CF_ACCESS_CLIENT_ID=%s\nMASS_CF_ACCESS_CLIENT_SECRET=%s\n' \
@@ -234,7 +224,6 @@ if [[ -n "${MASS_CF_ACCESS_CLIENT_ID:-}" && -n "${MASS_CF_ACCESS_CLIENT_SECRET:-
     MASTER_ENV_LINE="EnvironmentFile=${MASTER_ENV_FILE}"
 fi
 
-# 6. Install & Start Systemd Services
 if [[ "${INSTALL_SERVICE}" -eq 1 ]]; then
     echo "[6/7] Installing & starting systemd services as '${RUN_USER}'..."
     if [[ "${NODE_ONLY}" -eq 0 ]]; then
@@ -304,7 +293,6 @@ EOF
     fi
 fi
 
-# 7. Zero-Account Built-In 4G/5G Auto-Tunnel (No phone app, no router setup!)
 REMOTE_4G_URL=""
 if [[ "${NODE_ONLY}" -eq 0 && "${ENABLE_4G_TUNNEL}" -eq 1 ]]; then
     echo "[7/7] Starting built-in 4G/5G HTTPS tunnel (no extra phone app needed)..."
@@ -315,7 +303,6 @@ if [[ "${NODE_ONLY}" -eq 0 && "${ENABLE_4G_TUNNEL}" -eq 1 ]]; then
     elif [[ -x "${BIN_DIR}/cloudflared" ]]; then
         CF_BIN="${BIN_DIR}/cloudflared"
     else
-        # Refuse unverified remote binary execution unless an explicit pinned SHA-256 is provided
         if [[ -n "${MASS_CLOUDFLARED_SHA256:-}" ]]; then
             ARCH="$(uname -m)"
             CF_ARCH="amd64"

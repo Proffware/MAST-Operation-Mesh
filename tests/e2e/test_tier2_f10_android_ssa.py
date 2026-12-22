@@ -76,18 +76,15 @@ class TestTier2F10AndroidSsa(unittest.TestCase):
         helpers = contents["app/src/main/java/com/mass_solutions/mass/state/MassSsaHelpers.kt"]
         mass_state = contents["app/src/main/java/com/mass_solutions/mass/state/MassState.kt"]
 
-        # Reject payload builder emits non-blank reason and omits null/blank reason
         self.assertIn("fun buildSsaRejectPayload(actionId: String, reason: String? = null)", helpers)
         self.assertIn("if (!reason.isNullOrBlank())", helpers)
         self.assertIn('addProperty("reason", reason)', helpers)
         self.assertIn("data class RejectSsaAction(val actionId: String, val reason: String? = null)", mass_state)
 
-        # Query payload builder serializes explicit null scope_node_id and omits blank session_id
         self.assertIn("GsonBuilder().serializeNulls().create()", helpers)
         self.assertIn('add("scope_node_id", JsonNull.INSTANCE)', helpers)
         self.assertIn('addProperty("session_id", sessionId)', helpers)
 
-        # Verify Kotlin unit tests explicitly verify both with-reason and without-reason reject payloads
         self.assertIn("buildSsaRejectPayload", self.unit_test_src)
         self.assertIn("buildSsaQueryPayload", self.unit_test_src)
         self.assertIn("assertFalse(rejectNoReason.has(\"reason\"))", self.unit_test_src)
@@ -108,7 +105,6 @@ class TestTier2F10AndroidSsa(unittest.TestCase):
         ):
             self.assertIn(fn_name, helpers)
 
-        # Empty lists, null/primitive/empty params, omitted pending_actions, and exit_code overflow protection
         format_params_match = re.search(
             r"fun formatParamsJson\b.*?(?=\n(?:private\s+)?fun\s|\Z)",
             helpers,
@@ -170,7 +166,6 @@ class TestTier2F10AndroidSsa(unittest.TestCase):
         ):
             self.assertIn(test_name, self.unit_test_src)
 
-        # Live Master parity on implemented SSA endpoints: 401, 400, and 502 always return JSON {"error": ...}
         r401 = self.client.unsigned_request("GET", "/v1/ssa/models")
         self.assertEqual(r401.status, 401, r401.text)
         self.assertTrue(str(r401.require_json()["error"]).strip())

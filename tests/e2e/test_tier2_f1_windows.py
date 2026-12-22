@@ -176,7 +176,6 @@ class TestTier2F1Windows(unittest.TestCase):
             listed = list_resp.require_json()["data"]["windows"]
             self.assertEqual(len(listed), 2, f"Expected 2 fixture windows, got: {listed}")
 
-            # Ambiguous filter deterministically selects one matching window
             amb_resp = self.node_client.post_action("windows.focus", {"title": prefix})
             self.assertEqual(amb_resp.status, 200, amb_resp.text)
             amb_json = amb_resp.require_json()
@@ -184,7 +183,6 @@ class TestTier2F1Windows(unittest.TestCase):
             self.assertIn("window", amb_json["data"])
             self.assertIn(prefix, amb_json["data"]["window"]["title"])
 
-            # Disambiguate special-char Turkish/quote window explicitly by window_id
             special_win = next(w for w in listed if "öüğşıç" in w["title"])
             win_id = special_win["window_id"]
 
@@ -195,7 +193,6 @@ class TestTier2F1Windows(unittest.TestCase):
                 self.assertTrue(act_json["ok"], f"{act} failed: {act_resp.text}")
                 self.assertEqual(act_json["data"]["window"]["window_id"], win_id)
 
-            # After closing window 2, only window 1 remains
             deadline = time.monotonic() + 3.0
             remaining = listed
             while time.monotonic() < deadline:
@@ -207,7 +204,6 @@ class TestTier2F1Windows(unittest.TestCase):
             self.assertEqual(len(remaining), 1)
             self.assertEqual(remaining[0]["title"], title1)
 
-        # Verify Linux cross-platform window management contracts remain intact
         linux_contracts = inspect_linux_contracts()
         self.assertTrue(linux_contracts["has_linux_ifdef"])
         self.assertTrue(linux_contracts["has_wmctrl_or_x11"])

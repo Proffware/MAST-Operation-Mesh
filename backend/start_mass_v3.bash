@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# MASS Backend — Clean Launcher (Master + Node + 4G/5G Tunnel)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

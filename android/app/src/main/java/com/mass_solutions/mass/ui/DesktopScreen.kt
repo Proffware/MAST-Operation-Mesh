@@ -87,7 +87,6 @@ fun DesktopRemoteDialog(
     val context = LocalContext.current
     val hostView = LocalView.current
 
-    // Yön değiştirme sırasında Activity yeniden oluşursa yönü geri alma (sonsuz döngüyü önler)
     DisposableEffect(Unit) {
         val activity = context as? Activity
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -152,7 +151,6 @@ fun DesktopRemoteDialog(
         }
     }
 
-    // Dokunma/fare gecikmesini azaltmak için 6'lı sıcak nonce havuzu
     LaunchedEffect(state.effectiveEndpoint, state.caCertPem) {
         while (isActive) {
             MassApiClient.prefetchNonces(state.effectiveEndpoint, state.caCertPem, targetCount = 6)
@@ -160,7 +158,6 @@ fun DesktopRemoteDialog(
         }
     }
 
-    // FPS sayacı + 4G/5G dinamik bant genişliği uyarlaması
     LaunchedEffect(state.usingRemoteRoute, targetFps, useH264, selectedMonitorIndex) {
         var lowTicks = 0
         var sawFirstFrame = false
@@ -186,7 +183,6 @@ fun DesktopRemoteDialog(
 
     val hasActiveSurface = activeSurface != null
 
-    // H.264 -> MJPEG -> Tek Kare (/v1/desktop/frame) dayanıklı akış döngüsü
     LaunchedEffect(nodeId, state.effectiveEndpoint, state.caCertPem, targetFps, useH264, hasActiveSurface, state.usingRemoteRoute, bwEpoch, selectedMonitorIndex) {
         var useFallbackPolling = false
         var h264Failures = 0
@@ -721,7 +717,6 @@ fun DesktopRemoteDialog(
                                     }
 
                                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                                        // Aynı Surface korunur — Sığdır/Doldur veya yakınlaştırmada H.264 kesilmez
                                     }
 
                                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {

@@ -1166,7 +1166,7 @@ std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
     const std::string trimmed = trim_ascii(raw_payload);
     if (trimmed.empty()) return out;
 
-    auto sanitize_field = [](std::string v, std::size_t max_len = 128) -> std::string {
+    auto sanitize_field = [](const std::string& v, std::size_t max_len = 128) -> std::string {
         std::string cleaned;
         cleaned.reserve(std::min(v.size(), max_len));
         bool in_tag = false;
@@ -2008,7 +2008,7 @@ int compare_semver(const std::string& a, const std::string& b) {
         s = trim_ascii(s);
         if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(s.begin());
         const auto dash = s.find('-');
-        if (dash != std::string::npos) s = s.substr(0, dash);
+        if (dash != std::string::npos) s.resize(dash);
         int nums[3] = {0, 0, 0};
         std::istringstream iss(s);
         std::string tok;

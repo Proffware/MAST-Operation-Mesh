@@ -253,7 +253,6 @@ class MassCluster:
             return f"<failed to read log: {exc}>"
 
     def _generate_license(self) -> None:
-        # Deprecated no-op: Mast Operation Mesh is free & open source with no license key or device limit.
         return
 
     def _wait_for_master_ready(self) -> None:

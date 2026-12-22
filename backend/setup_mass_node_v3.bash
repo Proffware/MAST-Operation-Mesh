@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# MASS Backend — Clean Node Installer (Server Rack / Workstation / NAS / PC)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -95,7 +94,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -f "${ROOT_DIR}/.mass_linux_node_config.sh" ]]; then
-    # shellcheck disable=SC1091
     source "${ROOT_DIR}/.mass_linux_node_config.sh" || true
 fi
 
@@ -231,7 +229,6 @@ if [[ -n "${JOIN_URI}" ]]; then
     fi
 fi
 
-# Node cihazında yanlışlıkla açılmış yerel mass-master varsa durdur ve devre dışı bırak
 sudo systemctl disable --now mass-master mass-tunnel >/dev/null 2>&1 || true
 sudo systemctl stop mass-node >/dev/null 2>&1 || true
 sudo pkill -9 mass_master >/dev/null 2>&1 || true

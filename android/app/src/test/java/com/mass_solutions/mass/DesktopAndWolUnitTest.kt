@@ -23,7 +23,6 @@ class DesktopAndWolUnitTest {
 
     @Test
     fun fitModePreservesAspectRatioAndCentersContent() {
-        // 2400x1080 wide phone showing 16:9 desktop (1920x1080)
         val m = DesktopViewportMath.compute(
             viewportW = 2400f,
             viewportH = 1080f,

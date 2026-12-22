@@ -76,7 +76,6 @@ data class BandwidthProfile(
 )
 
 object DynamicBandWidth {
-    // scaleWidth = 0 => sunucu tarafında küçültme yok (doğal 1:1 monitör çözünürlüğü)
     val LAN_MAX = BandwidthProfile("LAN 40M", bitrateKbps = 40000, fps = 60, scaleWidth = 0)
 
     private val mobileTiers = listOf(
@@ -391,7 +390,6 @@ object MassApiClient {
                             systemTrusted = true
                             return
                         } catch (_: CertificateException) {
-                            // Private LAN TOFU path continues below after leaf checks
                         }
                     }
                     val leaf = chain?.firstOrNull()
@@ -678,7 +676,6 @@ object MassApiClient {
         val firstRes = try {
             executeAttempt(forceFreshNonce = false)
         } catch (e: IOException) {
-            // Retry once on transient keep-alive EOF / tunnel reset with a fresh nonce
             delay(250L)
             executeAttempt(forceFreshNonce = true)
         }
@@ -1418,7 +1415,6 @@ object MassApiClient {
 
             var packetsSent = 0
             try {
-                // 1. Her yerel IPv4 (özellikle wlan0 / eth0) arayüzüne bağlı soketten yönlendirilmiş alt ağ yayını
                 for ((localAddr, ifaceBcast) in localIpv4Bindings) {
                     runCatching {
                         DatagramSocket(0, localAddr).use { sock ->
@@ -1442,7 +1438,6 @@ object MassApiClient {
                     }
                 }
 
-                // 2. Aktif Wi-Fi ağına bağlı (veya genel) soket üzerinden yedek 3'lü patlama
                 runCatching {
                     DatagramSocket().use { sock ->
                         sock.broadcast = true

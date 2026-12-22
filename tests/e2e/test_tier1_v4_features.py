@@ -66,14 +66,12 @@ class TestTier1V4Features(unittest.TestCase):
                 self.assertEqual(mk_res.status, 200, mk_res.text)
                 self.assertTrue(mk_res.require_json().get("ok"))
 
-            # Build 1.1 MiB binary payload across 2 chunks
             payload = (os.urandom(524_288) + b"MASS_V4_TURKISH_UTF8_\xc4\xb1\xc4\x9f\xc3\xbc\xc5\x9f\xc3\xb6\xc3\xa7_" * 2048)[:1_100_000]
             expected_sha = hashlib.sha256(payload).hexdigest()
             remote_path = str(Path(sub_dir) / "dosya_ığüşöç.bin")
             path_b64 = base64.b64encode(remote_path.encode("utf-8")).decode("ascii")
             upload_url = f"/v1/files/upload_chunk?node_id={quote(self.node_id)}"
 
-            # Negative test: mismatched chunk SHA-256 must fail
             bad_res = self.client.signed_request(
                 "POST",
                 upload_url,
@@ -124,7 +122,6 @@ class TestTier1V4Features(unittest.TestCase):
             self.assertEqual(r2.status, 200, r2.text)
             self.assertEqual(r2.require_json().get("sha256"), expected_sha)
 
-            # /v1/files/list
             list_res = self.client.signed_request(
                 "POST",
                 "/v1/files/list",
@@ -136,7 +133,6 @@ class TestTier1V4Features(unittest.TestCase):
             names = [e.get("name") for e in lj.get("entries", [])]
             self.assertIn("dosya_ığüşöç.bin", names)
 
-            # /v1/files/stat
             stat_res = self.client.signed_request(
                 "POST",
                 "/v1/files/stat",
@@ -147,7 +143,6 @@ class TestTier1V4Features(unittest.TestCase):
             self.assertTrue(sj["data"]["is_file"])
             self.assertEqual(sj["data"]["size"], len(payload))
 
-            # /v1/files/download
             dl_res = self.client.signed_request(
                 "GET",
                 f"/v1/files/download?node_id={quote(self.node_id)}&path_b64={quote(path_b64)}",
@@ -158,7 +153,6 @@ class TestTier1V4Features(unittest.TestCase):
             self.assertEqual(len(dl_res.raw_body), len(payload))
             self.assertEqual(hashlib.sha256(dl_res.raw_body).hexdigest(), expected_sha)
 
-            # /v1/files/delete
             del_res = self.client.signed_request(
                 "POST",
                 "/v1/files/delete",
@@ -209,7 +203,6 @@ class TestTier1V4Features(unittest.TestCase):
             self.assertTrue(any(j.get("sha256") == expected_sha and j.get("status") == "completed" for j in jobs))
 
     def test_v4_04_wol_power_clipboard_monitors_and_audit_logs(self) -> None:
-        # WoL error cases + valid broadcast
         r404 = self.client.signed_request("POST", "/v1/nodes/wol", json_body={"node_id": "nonexistent-node-xyz"})
         self.assertEqual(r404.status, 404, r404.text)
 
@@ -228,7 +221,6 @@ class TestTier1V4Features(unittest.TestCase):
         self.assertEqual(r200.status, 200, r200.text)
         self.assertTrue(r200.require_json().get("ok"))
 
-        # Power invalid mode rejected cleanly (never trigger real host shutdown/sleep)
         p_bad = self.client.signed_request(
             "POST",
             "/v1/nodes/power",
@@ -236,7 +228,6 @@ class TestTier1V4Features(unittest.TestCase):
         )
         self.assertEqual(p_bad.status, 400, p_bad.text)
 
-        # Clipboard get + invalid op
         c_bad = self.client.signed_request(
             "POST",
             "/v1/nodes/clipboard",
@@ -250,7 +241,6 @@ class TestTier1V4Features(unittest.TestCase):
         )
         self.assertEqual(c_get.status, 200, c_get.text)
 
-        # Monitors endpoint returns at least 1 display
         mon_res = self.client.signed_request("GET", f"/v1/desktop/monitors?node_id={quote(self.node_id)}")
         self.assertEqual(mon_res.status, 200, mon_res.text)
         monitors = mon_res.require_json().get("monitors", [])
@@ -258,7 +248,6 @@ class TestTier1V4Features(unittest.TestCase):
         self.assertGreater(monitors[0].get("width", 0), 0)
         self.assertGreater(monitors[0].get("height", 0), 0)
 
-        # Audit logs endpoint records recent V4 events
         audit_res = self.client.signed_request("GET", "/v1/audit/logs?limit=30")
         self.assertEqual(audit_res.status, 200, audit_res.text)
         logs = audit_res.require_json().get("logs", [])

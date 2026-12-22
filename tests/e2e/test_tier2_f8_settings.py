@@ -53,7 +53,6 @@ class TestTier2F8Settings(unittest.TestCase):
                 self.assertEqual(bad.status, 401, bad.text)
                 self.assertIn("error", bad.require_json())
 
-        # Replay on GET /v1/settings
         replay_nonce = self.client.get_challenge()
         first = self.client.signed_request("GET", "/v1/settings", nonce=replay_nonce)
         self.assertEqual(first.status, 200, first.text)
@@ -69,7 +68,6 @@ class TestTier2F8Settings(unittest.TestCase):
                 self.assertIn("error", resp.require_json())
 
     def test_f8_settings_post_missing_or_non_bool_full_access_400(self) -> None:
-        # Ensure known baseline first
         init_get = self.client.get_settings()
         self.assertEqual(init_get.status, 200, init_get.text)
 
@@ -94,18 +92,15 @@ class TestTier2F8Settings(unittest.TestCase):
         self.assertEqual(after_json["policy_mode"], "restricted")
 
     def test_f8_settings_idempotent_toggle_and_health_policy_fields(self) -> None:
-        # 1. Default restricted
         r0 = self.client.get_settings()
         self.assertEqual(r0.status, 200, r0.text)
         self.assertEqual(r0.require_json(), {"full_access": False, "policy_mode": "restricted"})
 
-        # 2. Idempotent False -> False
         for _ in range(2):
             rf = self.client.set_settings(False)
             self.assertEqual(rf.status, 200, rf.text)
             self.assertEqual(rf.require_json(), {"full_access": False, "policy_mode": "restricted"})
 
-        # 3. Idempotent True -> True + /v1/health sync
         for _ in range(2):
             rt = self.client.set_settings(True)
             self.assertEqual(rt.status, 200, rt.text)
@@ -117,7 +112,6 @@ class TestTier2F8Settings(unittest.TestCase):
         self.assertIs(h_true_json["full_access"], True)
         self.assertEqual(h_true_json["policy_mode"], "full_access")
 
-        # 4. Toggle back to False + /v1/health sync
         rb = self.client.set_settings(False)
         self.assertEqual(rb.status, 200, rb.text)
         self.assertEqual(rb.require_json(), {"full_access": False, "policy_mode": "restricted"})
@@ -136,7 +130,6 @@ class TestTier2F8Settings(unittest.TestCase):
             self.assertEqual(set_resp.status, 200, set_resp.text)
             self.assertIs(set_resp.require_json()["full_access"], True)
 
-            # Stop mass_master strictly by PID and restart against the same SQLite DB/PKI/port
             _terminate_proc(iso.master_proc, timeout=3.0)
             iso.master_proc = None
             if iso._master_log_fh is not None:

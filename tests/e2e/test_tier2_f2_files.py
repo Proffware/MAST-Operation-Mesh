@@ -109,7 +109,6 @@ class TestTier2F2Files(unittest.TestCase):
                 resp = self.node_client.post_action("files.write", bad_params)
                 self.assertEqual(resp.status, 400, resp.text)
 
-        # Missing parent with create_dirs=false fails gracefully (200 ok=false)
         no_parent_target = case_dir / "missing_sub" / "file.txt"
         resp_no_parent = self.node_client.post_action(
             "files.write",
@@ -119,7 +118,6 @@ class TestTier2F2Files(unittest.TestCase):
         self.assertFalse(resp_no_parent.require_json()["ok"])
         self.assertFalse(no_parent_target.exists())
 
-        # Empty string content is valid
         empty_target = case_dir / "empty.txt"
         resp_empty = self.node_client.post_action(
             "files.write",
@@ -178,7 +176,6 @@ class TestTier2F2Files(unittest.TestCase):
         src.write_text("source-v1", encoding="utf-8")
         dst.write_text("dest-keep", encoding="utf-8")
 
-        # Missing source -> 200 ok=false
         miss_copy = self.node_client.post_action(
             "files.copy",
             {"source": str(case_dir / "no_src.txt"), "destination": str(dst)},
@@ -186,7 +183,6 @@ class TestTier2F2Files(unittest.TestCase):
         self.assertEqual(miss_copy.status, 200, miss_copy.text)
         self.assertFalse(miss_copy.require_json()["ok"])
 
-        # overwrite=false conflict on copy and move
         copy_conflict = self.node_client.post_action(
             "files.copy",
             {"source": str(src), "destination": str(dst), "overwrite": False},
@@ -205,7 +201,6 @@ class TestTier2F2Files(unittest.TestCase):
         self.assertTrue(src.is_file())
         self.assertEqual(dst.read_text(encoding="utf-8"), "dest-keep")
 
-        # Moving a file onto a non-empty directory even with overwrite=true must refuse
         non_empty_dir = case_dir / "non_empty_dir"
         non_empty_dir.mkdir()
         inner = non_empty_dir / "keep.txt"
@@ -274,7 +269,6 @@ class TestTier2F2Files(unittest.TestCase):
         self.assertEqual(stat_json["exit_code"], 1)
         self.assertFalse(stat_json["data"]["exists"])
 
-        # files.mkdir on existing directory is idempotent (created=False); on existing file fails
         f_existing = case_dir / "regular.txt"
         f_existing.write_text("x", encoding="utf-8")
         mkdir_existing = self.node_client.post_action("files.mkdir", {"path": str(case_dir)})

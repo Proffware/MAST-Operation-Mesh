@@ -386,7 +386,6 @@ void collect_all_gpus(master::NodeTelemetrySnapshot& snap) {
             std::string vendor;
             std::getline(v_ifs, vendor);
             vendor = trim(vendor);
-            // Skip NVIDIA here (already read with full stats via nvidia-smi)
             if (vendor == "0x10de" && !snap.gpus.empty()) continue;
 
             master::GpuInfo g;
@@ -771,7 +770,6 @@ void collect_si_ollama_status(master::NodeTelemetrySnapshot& snap) {
         return;
     }
 
-    // Fallback: probe llama.cpp (:18080, :8080, :8081) and LM Studio (:1234)
     for (int port : {18080, 8080, 8081, 1234}) {
         httplib::Client lcli("127.0.0.1", port);
         lcli.set_connection_timeout(0, 350000);

@@ -169,17 +169,14 @@ class SecurityRegressionTests(unittest.TestCase):
             code2 = cluster.generate_pair_code()
             other_client = cluster.create_portal_client()
 
-            # 1. Wrong pair code -> 401
             bad_code = "000000" if code1 != "000000" else "111111"
             self.assertEqual(other_client.pair(bad_code).status, 401)
 
             client = cluster.create_paired_client(pair_code=code1)
             cluster.wait_for_node_online(client, timeout=15.0)
 
-            # 2. Exclusive single-device lock -> 409 for second device
             self.assertEqual(other_client.pair(code2).status, 409)
 
-            # 3. Replay attack prevention on signed request -> 401 on reuse
             nonce = client.get_challenge()
             sig = client.sign_canonical("GET", "/v1/health", nonce, b"")
             first = client.signed_request("GET", "/v1/health", nonce=nonce, signature=sig)
@@ -187,7 +184,6 @@ class SecurityRegressionTests(unittest.TestCase):
             replay = client.signed_request("GET", "/v1/health", nonce=nonce, signature=sig)
             self.assertEqual(replay.status, 401)
 
-            # 4. Plaintext request MUST be rejected with HTTP 426 by default (both LAN and Cloudflare Tunnel)
             lan_plain = client.signed_request("GET", "/v1/health", use_e2e=False)
             self.assertEqual(lan_plain.status, 426, lan_plain.text)
             cf_plain = client.signed_request(
@@ -198,7 +194,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(cf_plain.status, 426, cf_plain.text)
 
-            # 5. Full E2E round-trip + Master CA-bound E2E key signature check
             ch_resp = client.unsigned_request("GET", "/v1/auth/challenge")
             self.assertEqual(ch_resp.status, 200)
             ch_json = ch_resp.require_json()
@@ -234,7 +229,6 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertEqual(health_plain["status"], "ok")
             self.assertTrue(health_plain["e2e_supported"])
 
-            # 6. E2E POST /v1/console/exec + Audit log masking
             ch2 = client.unsigned_request("GET", "/v1/auth/challenge").require_json()
             n2 = ch2["nonce"]
             secret_cmd = "echo Bearer tok_super_secret_999 password=SuperSecretPw42"
@@ -271,7 +265,6 @@ class SecurityRegressionTests(unittest.TestCase):
             else:
                 self.assertTrue(exec_dec.get("requires_approval"))
 
-            # Tampered E2E envelope tag -> 400
             bad_env = json.loads(env_exec)
             ct_bytes = bytearray(base64.b64decode(bad_env["ct_b64"]))
             ct_bytes[0] ^= 0xFF
@@ -284,7 +277,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(tamper_resp.status, 400, tamper_resp.text)
 
-            # Audit log secret redaction
             audit = client.signed_request("GET", "/v1/audit/logs?limit=20")
             self.assertEqual(audit.status, 200, audit.text)
             audit_text = audit.text
@@ -292,7 +284,6 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertNotIn("SuperSecretPw42", audit_text)
             self.assertIn("[REDACTED]", audit_text)
 
-            # 7. Device revoke & re-pair
             cluster.revoke_device()
             self.assertEqual(client.health().status, 401)
             re_code = cluster.generate_pair_code()
@@ -307,7 +298,6 @@ class SecurityRegressionTests(unittest.TestCase):
             assert cluster.node_mtls_port is not None
             assert cluster.node_ctrl_port is not None
 
-            # Mint an IDE mTLS certificate (CN=mass-ide) signed by cluster CA
             ca_cert = x509.load_pem_x509_certificate(cluster.pki.ca_cert.read_bytes())
             ca_key = serialization.load_pem_private_key(cluster.pki.ca_key.read_bytes(), password=None)
             assert isinstance(ca_key, ec.EllipticCurvePrivateKey)
@@ -324,7 +314,6 @@ class SecurityRegressionTests(unittest.TestCase):
             ide_cert_path = cluster.certs_dir / "ide.crt"
             _write_key_and_cert(ide_key_path, ide_cert_path, ide_mtls_key, ide_mtls_cert)
 
-            # 1. Node cert (CN=mass-node) MUST be rejected (403) on :8444 IDE coordinator endpoints
             st_list, _, body_list = _mtls_request(
                 cluster.node_mtls_port,
                 "GET",
@@ -346,7 +335,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st_act, 403, body_act)
 
-            # 2. Both CN=mass-node AND CN=mass-ide MUST be rejected (403) directly on Agent :8445
             for bad_cert, bad_key in [
                 (cluster.pki.node_cert, cluster.pki.node_key),
                 (ide_cert_path, ide_key_path),
@@ -362,7 +350,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(st_node, 403, body_node)
 
-            # 3. IDE CN=mass-ide on :8444 without ECDSA signature -> 401
             st_nosig, _, body_nosig = _mtls_request(
                 cluster.node_mtls_port,
                 "POST",
@@ -374,7 +361,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st_nosig, 401, body_nosig)
 
-            # 4. IDE challenge + signed action with registered ECDSA key succeeds (200)
             ide_ecdsa_priv = ec.generate_private_key(ec.SECP256R1())
             ide_ecdsa_pub_pem = ide_ecdsa_priv.public_key().public_bytes(
                 encoding=serialization.Encoding.PEM,
@@ -450,7 +436,6 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertEqual(st_ok, 200, body_ok)
             self.assertTrue(json.loads(body_ok).get("ok"))
 
-            # 5. Different ECDSA key must be rejected (key pinned!)
             _, _, body_ch2 = _mtls_request(
                 cluster.node_mtls_port,
                 "GET",
@@ -489,7 +474,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st_rogue, 401, body_rogue)
 
-            # 6. mass-cli ide revoke works cleanly
             cli_res = subprocess.run(
                 [str(cluster._exe("mass-cli")), "--db", str(cluster.db_path), "ide", "revoke"],
                 cwd=str(cluster.temp_dir),
@@ -507,7 +491,6 @@ class SecurityRegressionTests(unittest.TestCase):
             assert cluster.pki is not None
             assert cluster.node_mtls_port is not None
 
-            # Issue a dedicated per-node cert via mass-cli node issue-cert
             issued_dir = cluster.temp_dir / "issued_hard_node"
             issue_res = subprocess.run(
                 [
@@ -530,7 +513,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(issue_res.returncode, 0, issue_res.stdout + issue_res.stderr)
 
-            # A node presenting CN=hard-node-01 MUST be rejected (403) if it tries to register as another node_id
             st_spoof, _, body_spoof = _mtls_request(
                 cluster.node_mtls_port,
                 "POST",
@@ -542,7 +524,6 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(st_spoof, 403, body_spoof)
 
-            # mass_node MUST refuse unsafe interpreters in --shell-allowlist at startup
             for bad_interp in ("bash", "python3", "powershell"):
                 refuse_res = subprocess.run(
                     [
@@ -591,7 +572,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 _wait_tcp_port(hard_node_port, timeout=15.0)
                 cluster.wait_for_node_online(client, node_id="hard-node-01", timeout=15.0)
 
-                # 1. Direct unsigned /node/exec from valid mTLS client (CN=mass-e2e-client) -> 401
                 st_unsig, _, body_unsig = _mtls_request(
                     hard_node_port,
                     "POST",
@@ -603,7 +583,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(st_unsig, 401, body_unsig)
 
-                # 2. Signed with WRONG command vs header -> 401 (spoofed Master blocked at agent)
                 fake_nonce = "fake-origin-nonce-1"
                 fake_body = json.dumps({"target_node_id": "hard-node-01", "command": "whoami"}).encode("utf-8")
                 fake_sig = client.sign_canonical("POST", "/v1/console/exec", fake_nonce, fake_body)
@@ -626,7 +605,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(st_tamper, 401, body_tamper)
 
-                # 3. Signed for /v1/health cannot be replayed onto /node/exec -> 401
                 health_nonce = "health-origin-nonce-2"
                 health_sig = client.sign_canonical("GET", "/v1/health", health_nonce, b"{}")
                 st_cross, _, body_cross = _mtls_request(
@@ -648,12 +626,10 @@ class SecurityRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(st_cross, 401, body_cross)
 
-                # 4. Valid phone-signed /v1/console/exec for allowlisted 'whoami' -> 200
                 exec_ok = client.console_exec("hard-node-01", "whoami")
                 self.assertEqual(exec_ok.status, 200, exec_ok.text)
                 self.assertEqual(exec_ok.require_json().get("exit_code"), 0)
 
-                # 5. Disallowed / metacharacter injection blocked by hybrid policy (202) or --shell-allowlist (400)
                 exec_inj = client.console_exec("hard-node-01", "whoami; echo pwned")
                 self.assertIn(exec_inj.status, (400, 202), exec_inj.text)
             finally:
@@ -693,11 +669,9 @@ class SecurityRegressionTests(unittest.TestCase):
                 _wait_tcp_port(portal_port, timeout=15.0)
                 cli = MassPortalClient(f"https://127.0.0.1:{portal_port}", ca_cert_path=helper.pki.ca_cert)
 
-                # 1. Missing CF-Access service token headers -> 403
                 no_cf = cli.unsigned_request("GET", "/v1/auth/challenge")
                 self.assertEqual(no_cf.status, 403, no_cf.text)
 
-                # 2. Valid CF-Access headers -> 200
                 cf_hdrs = {
                     "CF-Access-Client-Id": cf_id,
                     "CF-Access-Client-Secret": cf_sec,
@@ -706,7 +680,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 self.assertEqual(att_ch.status, 200, att_ch.text)
                 att_nonce = att_ch.require_json()["attestation_nonce"]
 
-                # Generate pair code on db2
                 code_res = subprocess.run(
                     [str(helper._exe("mass-cli")), "--db", str(db2), "device", "pair-code"],
                     cwd=str(helper.temp_dir),
@@ -721,7 +694,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 assert m is not None
                 pair_code = m.group(1)
 
-                # 3. Pairing without attestation_chain under --require-attestation -> 403
                 no_att = cli.unsigned_request(
                     "POST",
                     "/v1/device/pair",
@@ -730,7 +702,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 )
                 self.assertEqual(no_att.status, 403, no_att.text)
 
-                # 4. Pairing with Software-level (security_level=0) Android attestation -> 403
                 now = datetime.datetime.now(datetime.timezone.utc)
                 subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Android Keystore Software")])
                 ext_der = _build_android_attestation_ext(sec_level=0, challenge=att_nonce.encode("utf-8"))
@@ -791,7 +762,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 _wait_tcp_port(portal_port, timeout=15.0)
                 cli = MassPortalClient(f"https://127.0.0.1:{portal_port}", ca_cert_path=helper.pki.ca_cert)
 
-                # mass-cli prints both 6-digit code and Master CA SHA-256 fingerprint
                 code_res = subprocess.run(
                     [
                         str(helper._exe("mass-cli")),
@@ -813,7 +783,6 @@ class SecurityRegressionTests(unittest.TestCase):
                 real_code = m.group(1)
                 wrong_code = "000000" if real_code != "000000" else "999999"
 
-                # 5 failed guesses must permanently burn the active pair code even under high rate limit
                 for _ in range(5):
                     self.assertEqual(cli.pair(wrong_code).status, 401)
                 self.assertEqual(cli.pair(real_code).status, 401)

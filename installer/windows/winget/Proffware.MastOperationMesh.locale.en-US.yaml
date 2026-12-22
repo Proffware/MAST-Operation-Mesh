@@ -1,4 +1,3 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: Proffware.MastOperationMesh
 PackageVersion: 7.0.0-rc7
 PackageLocale: en-US

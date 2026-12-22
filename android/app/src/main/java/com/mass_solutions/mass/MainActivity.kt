@@ -215,12 +215,10 @@ fun MassPortalApp() {
         }
     }
 
-    // Coalescing uzak masaüstü giriş kuyruğu
     val inputQueue = remember { Channel<JSONObject>(capacity = Channel.UNLIMITED) }
     LaunchedEffect(Unit) {
         for (first in inputQueue) {
             var current = first
-            // Peş peşe gelen move/drag_move paketlerinde eski ara noktaları atla, en son konumu gönder
             if (current.optString("type") in setOf("move", "drag_move")) {
                 while (true) {
                     val next = inputQueue.tryReceive().getOrNull() ?: break
@@ -329,7 +327,6 @@ fun MassPortalApp() {
                 jsonBody = jsonBody,
                 cmdSigner = cmdSigner
             )
-            // Keep nonce pool warm in background so tunnel calls take 1 RTT instead of 2
             if (MassApiClient.countValidNonces(activeUrl) < 2) {
                 MassPortalSession.appScope.launch(Dispatchers.IO) {
                     MassApiClient.prefetchNonces(activeUrl, state.caCertPem, targetCount = 5)
@@ -841,9 +838,6 @@ fun MassPortalApp() {
                         )
                         val (pubPem, attChain) = MassKeystoreManager.generateAttestedKeyPairForPairing(
                             attestationChallenge = attNonce,
-                            // Transport identity key stays hardware-backed in TEE/StrongBox without 30s lockouts
-                            // so live telemetry, health checks, and remote desktop never drop every 30s.
-                            // Destructive/mutating commands remain hardware-gated by BIOMETRIC_KEY_ALIAS.
                             requireUserAuth = false
                         )
                         val payload = JSONObject().apply {
@@ -2034,7 +2028,6 @@ fun MassPortalApp() {
                         return@launch
                     }
 
-                    // Master uyanana kadar arka planda 45 sn boyunca her 3 sn'de bir yokla
                     masterWakeWatchJob.getAndSet(null)?.cancel()
                     val watchJob = MassPortalSession.appScope.launch {
                         repeat(15) {
@@ -2063,7 +2056,6 @@ fun MassPortalApp() {
                         MassApiClient.sendLocalWolMagicPacket(dev.macAddress, dev.ipAddress, context)
                     } else null
 
-                    // Master kapalıyken zaman aşımını beklemeden UI kilidini önle
                     if (!masterCurrentlyConnected) {
                         if (localRes != null && localRes.sent) {
                             val msg = if (localRes.onWifi) {
@@ -2074,7 +2066,6 @@ fun MassPortalApp() {
                                 else "WoL sent (${localRes.normalizedMac}) — ensure phone is on local Wi-Fi"
                             }
                             showToast(msg)
-                            // Uyandırılan cihaz Master PC olabilir — arka planda bağlantı yokla
                             masterWakeWatchJob.getAndSet(null)?.cancel()
                             val watchJob = MassPortalSession.appScope.launch {
                                 repeat(12) {
@@ -2315,7 +2306,6 @@ fun MassPortalApp() {
         }
     }
 
-    // Uyarlamalı canlı telemetri döngüsü (LAN 3 sn / Tünel 6.5 sn) ve arka planda Wi-Fi dönüş kontrolü (30 sn)
     LaunchedEffect(state.isDevicePaired, state.currentScreen) {
         if (!state.isDevicePaired) return@LaunchedEffect
         var tick = 0

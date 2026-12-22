@@ -50,7 +50,6 @@ public:
     bool load();
     bool save_atomic() const;
 
-    // Effective value with strict precedence: Saved User Setting > Env Var > Schema Default
     nlohmann::json get_effective(const std::string& key) const;
     std::string get_source(const std::string& key) const; // "user" | "env" | "default"
 
@@ -59,16 +58,12 @@ public:
     int get_int(const std::string& key) const;
     bool get_bool(const std::string& key) const;
 
-    // Validate & apply partial update; persists atomically if valid
     PatchResult patch(const nlohmann::json& updates);
 
-    // Reset single key, category, or "all" back to defaults (clears saved user overrides)
     PatchResult reset(const std::string& key, const std::string& category, bool reset_all);
 
-    // Full API payload: schema + masked values + sources + restart_required + pending_restart_keys
     nlohmann::json to_api_json() const;
 
-    // Export/import JSON strictly excluding isSecret fields
     nlohmann::json export_non_secret_json() const;
     PatchResult import_json(const nlohmann::json& payload);
 

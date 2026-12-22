@@ -154,7 +154,6 @@ class TestTier1F1WindowManagement(unittest.TestCase):
             wid_alpha = self._find_fixture_window(wf_a)["window_id"].lower()
             wid_zebra = self._find_fixture_window(wf_z)["window_id"].lower()
 
-            # 1. title_az
             r_az = _assert_action_envelope(
                 self,
                 self.node_client.post_action("windows.sort", {"mode": "title_az", "filter": pfx}),
@@ -165,7 +164,6 @@ class TestTier1F1WindowManagement(unittest.TestCase):
             self.assertEqual(r_az["placements"][0]["window_id"].lower(), wid_alpha)
             self.assertEqual(r_az["placements"][1]["window_id"].lower(), wid_zebra)
 
-            # 2. horizontal
             r_h = _assert_action_envelope(
                 self,
                 self.node_client.post_action("windows.sort", {"mode": "horizontal", "filter": pfx}),
@@ -178,7 +176,6 @@ class TestTier1F1WindowManagement(unittest.TestCase):
             self.assertEqual(hp0["height"], hp1["height"])
             self.assertLessEqual(hp0["x"] + hp0["width"], hp1["x"] + 1)
 
-            # 3. vertical
             r_v = _assert_action_envelope(
                 self,
                 self.node_client.post_action("windows.sort", {"mode": "vertical", "filter": pfx}),
@@ -191,7 +188,6 @@ class TestTier1F1WindowManagement(unittest.TestCase):
             self.assertEqual(vp0["width"], vp1["width"])
             self.assertLessEqual(vp0["y"] + vp0["height"], vp1["y"] + 1)
 
-            # 4. cascade
             r_c = _assert_action_envelope(
                 self,
                 self.node_client.post_action("windows.sort", {"mode": "cascade", "filter": pfx}),

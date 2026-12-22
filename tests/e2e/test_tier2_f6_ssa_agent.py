@@ -41,7 +41,6 @@ class TestTier2F6SsaAgent(unittest.TestCase):
                 self.assertTrue(str(data["error"]).strip())
 
     def test_f6_ssa_query_malformed_json_and_wrong_field_types_400(self) -> None:
-        # Raw malformed / empty / non-object JSON
         for raw in ("{bad json", "", "[]", '"string_body"'):
             with self.subTest(raw=raw):
                 resp = self.client.signed_request("POST", "/v1/ssa/query", raw_body=raw)
@@ -49,7 +48,6 @@ class TestTier2F6SsaAgent(unittest.TestCase):
                 data = resp.require_json()
                 self.assertIn("error", data)
 
-        # Wrong JSON types must return structured 400 JSON error (never 500 type_error)
         wrong_type_payloads = [
             {"model_id": 123, "query": ["not_str"]},
             {"model_id": None, "query": "merhaba"},
@@ -112,7 +110,6 @@ class TestTier2F6SsaAgent(unittest.TestCase):
         self.assertEqual(data["executed_actions"], [])
 
     def test_f6_ssa_auth_401_and_client_timeout_boundary(self) -> None:
-        # Unauthenticated requests -> 401 JSON error
         unauth_models = self.client.unsigned_request("GET", "/v1/ssa/models")
         self.assertEqual(unauth_models.status, 401, unauth_models.text)
         self.assertIn("error", unauth_models.require_json())
@@ -125,7 +122,6 @@ class TestTier2F6SsaAgent(unittest.TestCase):
         self.assertEqual(unauth_query.status, 401, unauth_query.text)
         self.assertIn("error", unauth_query.require_json())
 
-        # Replayed nonce -> 401 JSON error
         nonce = self.client.get_challenge()
         first = self.client.signed_request("GET", "/v1/ssa/models", nonce=nonce)
         self.assertEqual(first.status, 200, first.text)
@@ -135,7 +131,6 @@ class TestTier2F6SsaAgent(unittest.TestCase):
         self.assertEqual(replayed.status, 401, replayed.text)
         self.assertIn("error", replayed.require_json())
 
-        # Harness client timeout default must accommodate long cold/overthinker inference
         timeout_param = inspect.signature(MassPortalClient.ssa_query).parameters["timeout"]
         self.assertGreaterEqual(float(timeout_param.default), 600.0)
 

@@ -10,7 +10,6 @@
 
 namespace mass::auth {
 
-// Single-use nonce store; consume() deletes immediately to prevent replay.
 class NonceStore {
 public:
     explicit NonceStore(
@@ -92,8 +91,6 @@ private:
 
 std::string mask_sensitive_command_for_audit(const std::string& cmd);
 
-// Verifies X-MASS-Nonce and Base64 ECDSA P-256 X-MASS-Signature over:
-// METHOD + "\n" + PATH + "\n" + NONCE + "\n" + SHA256(BODY)
 AuthVerifyResult verify_request_signature(
     NonceStore& nonce_store,
     const std::optional<std::string>& paired_public_key_pem,

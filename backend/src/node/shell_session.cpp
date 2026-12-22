@@ -79,7 +79,6 @@ std::string encode_powershell_utf16le_b64(const std::string& utf8_script) {
 }
 #else
 std::string rewrite_sudo_for_stdin(const std::string& cmd) {
-    // Replaces standalone `sudo` tokens with `sudo -S -p ''` so password is read from stdin cleanly
     static const std::regex sudo_re(R"((^|[;&|]\s*)sudo(\s+|$))");
     return std::regex_replace(cmd, sudo_re, "$1sudo -S -p ''$2");
 }
@@ -182,7 +181,6 @@ bool ShellSession::parse_allowlisted_argv(
     out_argv.clear();
     if (allowlist.empty()) return true;
 
-    // Reject shell metacharacters, redirections, and subshell constructs
     for (unsigned char ch : command) {
         if (ch == ';' || ch == '|' || ch == '&' || ch == '$' || ch == '`' ||
             ch == '>' || ch == '<' || ch == '\n' || ch == '\r' || ch == '\0') {
@@ -223,7 +221,6 @@ bool ShellSession::parse_allowlisted_argv(
         return false;
     }
 
-    // Reject path-qualified executables so attackers cannot run /tmp/<allowlisted_name>
     if (out_argv[0].find('/') != std::string::npos ||
         out_argv[0].find('\\') != std::string::npos ||
         out_argv[0].find(':') != std::string::npos) {
@@ -434,7 +431,6 @@ ShellExecResult ShellSession::execute(
     return res;
 #else
     const std::string effective_cmd = needs_sudo ? rewrite_sudo_for_stdin(command) : command;
-    // Execute inside persisted cwd, capture exit status, then emit new pwd after sentinel marker
     const std::string wrapped =
         "cd -- \"$MASS_CWD\" 2>/dev/null || true\n" +
         effective_cmd + "\n"

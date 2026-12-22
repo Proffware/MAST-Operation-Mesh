@@ -162,7 +162,6 @@ TEST(SecurityHardeningTest, E2eP256HkdfAes256GcmRoundTripAndTamperRejection) {
     ASSERT_TRUE(dec.ok) << dec.error;
     EXPECT_EQ(std::string(dec.plaintext.begin(), dec.plaintext.end()), plaintext);
 
-    // Response round-trip back to client's ephemeral key
     const std::string resp_aad = "RESP\n/v1/console/exec\n" + nonce;
     const std::string resp_pt = R"({"ok":true,"output":"root"})";
     auto resp_wire = mass::crypto::encrypt_e2e_response_p256_aes_gcm(
@@ -177,12 +176,10 @@ TEST(SecurityHardeningTest, E2eP256HkdfAes256GcmRoundTripAndTamperRejection) {
     ASSERT_TRUE(resp_dec.ok) << resp_dec.error;
     EXPECT_EQ(std::string(resp_dec.plaintext.begin(), resp_dec.plaintext.end()), resp_pt);
 
-    // Wrong AAD must be rejected
     auto bad_aad = mass::crypto::decrypt_e2e_envelope_p256_aes_gcm(
         server_kp->private_pem, enc->envelope_json, "GET\n/v1/health\n" + nonce, nonce);
     EXPECT_FALSE(bad_aad.ok);
 
-    // Tampered ciphertext must be rejected
     std::string tampered = enc->envelope_json;
     const auto ct_pos = tampered.find("ct_b64\":\"");
     ASSERT_NE(ct_pos, std::string::npos);
@@ -260,7 +257,6 @@ TEST(SecurityHardeningTest, AuditMaskingUsedNonceCacheAndShellAllowlist) {
     EXPECT_FALSE(mass::node::ShellSession::parse_allowlisted_argv("uname; rm -rf /", allow, argv, err));
     EXPECT_FALSE(mass::node::ShellSession::parse_allowlisted_argv("bash -c id", allow, argv, err));
 
-    // Shells, script interpreters, and exec wrappers must be blocked even if listed in allowlist.
     const std::vector<std::string> unsafe_allow{
         "bash", "sh", "powershell", "pwsh", "cmd", "python3", "python3.12",
         "perl", "ruby", "node", "awk", "env", "xargs", "sudo"};
@@ -295,7 +291,6 @@ TEST(SecurityHardeningTest, BoundE2eKeyAndDedicatedPerNodeCertificateIssuance) {
 
     const std::string master_pem = create_signed_cert_pem(master_pub, ca_priv, ca_x509, "mass-master", false, nullptr);
 
-    // Master signs its E2E public key with master.key; client verifies against pinned CA.
     const std::string canonical = "MASS-E2E-KEY-V1\n" + e2e_kp->public_pem;
     auto sig = mass::crypto::sign_x509_private_key_sha256(
         master_kp->private_pem,
@@ -307,11 +302,9 @@ TEST(SecurityHardeningTest, BoundE2eKeyAndDedicatedPerNodeCertificateIssuance) {
     EXPECT_TRUE(ok.ok) << ok.error;
     EXPECT_EQ(ok.master_cn, "mass-master");
 
-    // Swapped E2E public key (MITM proxy attack) must fail.
     const auto swapped = mass::crypto::verify_bound_e2e_public_key(rogue_kp->public_pem, sig_b64, master_pem, ca_pem);
     EXPECT_FALSE(swapped.ok);
 
-    // Per-node certificate issuance must enforce unique CN and block reserved controller CNs.
     const auto bad_reserved = mass::crypto::issue_node_mtls_certificate(ca_pem, ca_kp->private_pem, "mass-master");
     EXPECT_FALSE(bad_reserved.ok);
     const auto bad_ide = mass::crypto::issue_node_mtls_certificate(ca_pem, ca_kp->private_pem, "mass-ide");
@@ -323,7 +316,6 @@ TEST(SecurityHardeningTest, BoundE2eKeyAndDedicatedPerNodeCertificateIssuance) {
     EXPECT_EQ(mass::crypto::extract_cert_cn_from_pem(node_a.cert_pem), "rpi5-lab");
     EXPECT_FALSE(node_a.fingerprint_sha256.empty());
 
-    // Node certificate cannot impersonate mass-master to sign E2E keys.
     auto node_e2e_sig = mass::crypto::sign_x509_private_key_sha256(
         node_a.key_pem,
         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size()));
@@ -346,7 +338,6 @@ TEST(SecurityHardeningTest, PairCodeLockoutBurnsCodeAfterFiveFailedAttempts) {
         mass::storage::Database db(db_path);
         ASSERT_TRUE(db.init_schema());
 
-        // 4 failed guesses still allow the real code; 5th burns it.
         ASSERT_TRUE(db.store_pair_code("482910", 60));
         for (int i = 0; i < 4; ++i) {
             EXPECT_FALSE(db.consume_pair_code("000000", 5));
@@ -370,12 +361,10 @@ TEST(SecurityHardeningTest, NodeJoinTokenSingleUseAndFiveAttemptLockout) {
         mass::storage::Database db(db_path);
         ASSERT_TRUE(db.init_schema());
 
-        // Single-use token succeeds once, then rejects replay.
         ASSERT_TRUE(db.store_node_join_token("tok_alpha_1234567890", 600));
         EXPECT_TRUE(db.consume_node_join_token("tok_alpha_1234567890", 5));
         EXPECT_FALSE(db.consume_node_join_token("tok_alpha_1234567890", 5));
 
-        // 5 failed attempts burn the active join token.
         ASSERT_TRUE(db.store_node_join_token("tok_beta_9876543210", 600));
         for (int i = 0; i < 5; ++i) {
             EXPECT_FALSE(db.consume_node_join_token("wrong_tok", 5));

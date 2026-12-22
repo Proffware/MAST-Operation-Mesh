@@ -155,7 +155,6 @@ class TestTier2F3Process(unittest.TestCase):
         self.assertEqual(unk_json["data"]["killed_pids"], [])
 
     def test_f3_process_kill_protected_pid_and_force_false_gui_refusal_then_force_true(self) -> None:
-        # 1. Protected PID=1 and self node PID refused
         for protected_pid in (1, self.cluster.pids["node"]):
             assert protected_pid is not None
             resp = self.node_client.post_action(
@@ -171,7 +170,6 @@ class TestTier2F3Process(unittest.TestCase):
 
         self.assertTrue(self.cluster.is_running()["node"])
 
-        # 2. GUI window that ignores WM_CLOSE refuses force=false, then terminates on force=true
         stub_title = f"MASS_STUBBORN_WIN_{uuid.uuid4().hex[:8]}"
         stub_script = (
             "import sys, tkinter as tk\n"

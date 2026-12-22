@@ -97,14 +97,11 @@ class TestTier2F9AndroidSettings(unittest.TestCase):
         self.assertIn("Kısıtlı Mod • Onay Gerekli", ssa_kt)
 
     def test_f9_ecdsa_query_strip_signing_parity_live_master(self) -> None:
-        # Hardened V7 security contract: Android and Master MUST sign the full target (path + query string)
-        # to prevent query parameter tampering over TLS-terminating tunnels; stripped-query sigs are rejected (401).
         resp_ok = self.client.signed_request("GET", "/v1/health?parity=1&mode=TamErisim")
         self.assertEqual(resp_ok.status, 200, resp_ok.text)
         self.assertEqual(resp_ok.require_json().get("status"), "ok")
 
         nonce = self.client.get_challenge()
-        # Manually compute signature WITH query stripped (violating hardened full-target contract)
         import hashlib
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -124,16 +121,13 @@ class TestTier2F9AndroidSettings(unittest.TestCase):
         self.assertIn("error", resp_bad.require_json())
 
     def test_f9_ecdsa_empty_and_non_ascii_utf8_body_signing_parity_live_master(self) -> None:
-        # 1. Empty body GET /v1/health -> 200
         h_resp = self.client.health()
         self.assertEqual(h_resp.status, 200, h_resp.text)
 
-        # 2. {} body POST /v1/ssa/query -> passes auth, hits validation 400 JSON error
         empty_obj_resp = self.client.signed_request("POST", "/v1/ssa/query", json_body={})
         self.assertEqual(empty_obj_resp.status, 400, empty_obj_resp.text)
         self.assertIn("error", empty_obj_resp.require_json())
 
-        # 3. Non-ASCII Turkish UTF-8 body -> passes ECDSA SHA-256 auth, hits validation 400 JSON error
         turkish_resp = self.client.signed_request(
             "POST",
             "/v1/ssa/query",
@@ -142,7 +136,6 @@ class TestTier2F9AndroidSettings(unittest.TestCase):
         self.assertEqual(turkish_resp.status, 400, turkish_resp.text)
         self.assertIn("error", turkish_resp.require_json())
 
-        # 4. Tampered signature and replayed nonce -> 401
         nonce = self.client.get_challenge()
         sig = self.client.sign_canonical("GET", "/v1/health", nonce, "")
         tampered = bytearray(base64.b64decode(sig))
@@ -162,7 +155,6 @@ class TestTier2F9AndroidSettings(unittest.TestCase):
         self.assertEqual(replay.status, 401, replay.text)
 
     def test_f9_android_gradle_nodaemon_version_and_settings_unit_tests_present(self) -> None:
-        # Invoke gradlew.bat --no-daemon --version directly (never assembleDebug or Gradle daemon)
         wrapper = Path(DEFAULT_ANDROID_DIR) / "gradlew.bat"
         self.assertTrue(wrapper.is_file(), f"Missing {wrapper}")
         java_exe = Path(DEFAULT_JBR_DIR) / "bin" / "java.exe"

@@ -713,7 +713,6 @@ bool os_single_window_action(
             AttachThreadInput(cur_tid, fg_tid, FALSE);
         }
         if (!focused && GetForegroundWindow() != hwnd) {
-            // Best effort fallback via SetWindowPos topmost toggle
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             SetForegroundWindow(hwnd);
@@ -871,7 +870,6 @@ bool os_launch_process(
             &si,
             &pi)) {
         const DWORD last_err = GetLastError();
-        // Do NOT fall back to ShellExecuteExW("open") to prevent executing .bat/.cmd/.hta/URL handlers
         err_msg = "CreateProcessW failed (error " + std::to_string(last_err) + ")";
         return false;
     }
@@ -953,7 +951,6 @@ bool os_kill_processes(
                     killed = true;
                 }
             } else {
-                // Headless/console process with no visible top-level window
                 if (TerminateProcess(hProc, 1)) {
                     WaitForSingleObject(hProc, 500);
                     killed = true;
@@ -2343,7 +2340,6 @@ ActionResult handle_files_move(const nlohmann::json& params) {
         if (ec != std::errc::cross_device_link) {
             return make_result("files.move", false, 1, "Move failed", "", error_code_to_utf8(ec));
         }
-        // Fallback only for cross-device move (EXDEV)
         if (overwrite && dst_exists && (src_is_symlink || dst_is_symlink)) {
             std::error_code rm_ec;
             if (!fs::remove(dst, rm_ec) || rm_ec) {
@@ -3010,7 +3006,6 @@ ActionResult handle_shell_exec(const nlohmann::json& params) {
             max_output_bytes = std::min(max_output_bytes, ro.max_output_bytes);
         }
     } else if (!command.empty()) {
-        // Defense-in-depth: even if caller omitted direct_argv, auto-execute allowlisted read-only commands shell-free
         const auto ro = mass::rmm::parse_read_only_allowlisted_command(command);
         if (ro.allowed) {
             direct_argv = ro.argv;
@@ -3484,7 +3479,6 @@ ActionResult handle_files_search(const nlohmann::json& params) {
             }
             std::ifstream ifs(it->path(), std::ios::binary);
             if (!ifs.is_open()) continue;
-            // Quick binary check on first 2048 bytes
             std::array<char, 2048> head_probe{};
             ifs.read(head_probe.data(), static_cast<std::streamsize>(head_probe.size()));
             const auto probe_n = ifs.gcount();
@@ -4662,8 +4656,6 @@ ActionResult handle_network_http_check(const nlohmann::json& params) {
     if (low.rfind("http://", 0) != 0 && low.rfind("https://", 0) != 0) {
         return make_invalid_request("network.http_check", "Parameter 'url' must start with http:// or https://");
     }
-    // SSRF guard: ignore caller-supplied allow_private on ReadOnly network.http_check;
-    // unconditionally block cloud metadata (169.254.169.254), loopback, RFC1918, and plaintext http://
     const auto uv = mass::rmm::validate_outbound_url(url, false, true);
     if (!uv.allowed) {
         return make_result(
@@ -4860,7 +4852,6 @@ bool fetch_http_body(
     std::string& out_body,
     bool& out_truncated,
     std::string& out_err) {
-    // Strict SSRF guard for web.fetch / web.read_html: HTTPS public hosts only, zero redirects
     const auto uv = mass::rmm::validate_outbound_url(url, false, true);
     if (!uv.allowed) {
         out_err = "SSRF guard blocked URL: " + uv.error;
@@ -5180,7 +5171,6 @@ std::string cap_text_for_tokens(const std::string& text, std::size_t max_chars, 
     }
     out_capped = true;
     std::size_t cut = max_chars;
-    // Avoid splitting mid UTF-8 multi-byte sequence
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0u) == 0x80u) {
         --cut;
     }
@@ -5787,7 +5777,6 @@ fs::path utf8_to_path(const std::string& utf8) {
 #endif
     }
 #ifdef _WIN32
-    // Do NOT call ExpandEnvironmentStringsW on untrusted path inputs (prevents %SECRET% exfiltration via files.stat)
     return fs::path(utf8_to_wide(expanded));
 #else
     return fs::path(expanded);
@@ -5989,7 +5978,6 @@ bool is_path_allowed(const fs::path& candidate, bool write_or_delete) {
     if (candidate.empty()) return false;
     const std::string raw_utf8 = path_to_utf8(candidate);
 #ifdef _WIN32
-    // Reject Windows Alternate Data Streams (e.g. node.key::$DATA) where ':' appears after drive letter
     const std::size_t colon_pos = raw_utf8.find(':', (raw_utf8.size() >= 2 && raw_utf8[1] == ':') ? 2 : 0);
     if (colon_pos != std::string::npos) return false;
 #endif
@@ -6002,7 +5990,6 @@ bool is_path_allowed(const fs::path& candidate, bool write_or_delete) {
     }
     abs_cand = abs_cand.lexically_normal();
 
-    // Protect sensitive private keys, secrets, tokens, and state databases on BOTH read AND write/delete
     std::string fname = to_lower_ascii(path_to_utf8(abs_cand.filename()));
     while (!fname.empty() && (fname.back() == '.' || fname.back() == ' ')) fname.pop_back();
     if (fname == "ca.key" || fname == "master.key" || fname == "node.key" || fname == "ide.key" ||
@@ -6293,7 +6280,6 @@ std::vector<WindowInfo> parse_wmctrl_list(
         }
         if (trim_ascii(line).empty()) continue;
 
-        // Format: <hex_id> <desktop> <pid> <x> <y> <w> <h> <wm_class> <host> <title...>
         std::istringstream lss(line);
         std::string wid;
         int desktop = 0;
@@ -6786,8 +6772,6 @@ TimedShellResult execute_timed_shell_impl(
         cmdline = L"cmd.exe /d /s /c \"\"" + script_path.native() + L"\"\"";
     }
 
-    // Track entire process tree in a Job Object ONLY for timeout cleanup so
-    // background/GUI processes spawned intentionally survive a normal exit=0.
     HANDLE hJob = CreateJobObjectW(nullptr, nullptr);
 
     SECURITY_ATTRIBUTES sa{};

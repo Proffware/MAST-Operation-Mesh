@@ -77,7 +77,6 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 $versionPath = Join-Path $scriptDir 'Proffware.MastOperationMesh.yaml'
 $versionYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.1.6.0.schema.json
 PackageIdentifier: Proffware.MastOperationMesh
 PackageVersion: $PackageVersion
 DefaultLocale: en-US
@@ -88,7 +87,6 @@ ManifestVersion: 1.6.0
 
 $installerPath = Join-Path $scriptDir 'Proffware.MastOperationMesh.installer.yaml'
 $installerYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: Proffware.MastOperationMesh
 PackageVersion: $PackageVersion
 InstallerType: exe
@@ -112,7 +110,6 @@ ManifestVersion: 1.6.0
 
 $localePath = Join-Path $scriptDir 'Proffware.MastOperationMesh.locale.en-US.yaml'
 $localeYaml = @"
-# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: Proffware.MastOperationMesh
 PackageVersion: $PackageVersion
 PackageLocale: en-US

@@ -107,16 +107,13 @@ ContextCheckResult check_and_clamp_context_window(int requested_ctx);
 void set_custom_ai_endpoints(const std::vector<std::string>& endpoints);
 std::vector<std::string> get_custom_ai_endpoints();
 
-// Discovers local Ollama (:11434), llama.cpp (:18080 / :8080), and configured OpenAI-compatible endpoints.
 std::vector<LocalModelInfo> discover_local_models();
 
-// Returns true for non-mutating observation tools (safe for automatic execution in Hybrid mode).
 bool is_read_only_action(const std::string& action);
 
 using SsaStreamCallback =
     std::function<bool(const std::string& thinking_delta, const std::string& response_delta)>;
 
-// Local Ollama / llama.cpp / OpenAI-compatible query (read timeout >= 600s).
 SsaQueryResponse query_local_model(
     const std::string& model_id,
     const std::string& telemetry_context_json,

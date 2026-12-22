@@ -118,7 +118,6 @@ fun SsaScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // V7 SI Mesh policy mode badge (always visible)
             val policyLabel = when {
                 state.safeModeEnabled -> if (tr) "Salt Okunur" else "Strict"
                 state.fullAccessEnabled -> if (tr) "Otonom" else "Autonomous"

@@ -149,7 +149,7 @@ jobs:
           CXX: clang++
         run: |
           cmake -S backend -B backend/build-fuzz -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMASS_BUILD_TESTS=OFF -DMASS_BUILD_FUZZERS=ON -DMASS_WERROR=ON
-          cmake --build backend/build-fuzz -j"$(nproc)"
+          cmake --build backend/build-fuzz --target fuzz_auth_parser fuzz_action_json fuzz_tunnel_frame fuzz_enrollment_csr fuzz_desktop_frame fuzz_ssa_tool_parser -j"$(nproc)"
       - name: Run 10s smoke pass on each fuzz target
         run: |
           for f in fuzz_auth_parser fuzz_action_json fuzz_tunnel_frame fuzz_enrollment_csr fuzz_desktop_frame fuzz_ssa_tool_parser; do

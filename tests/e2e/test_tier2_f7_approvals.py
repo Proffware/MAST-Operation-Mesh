@@ -92,12 +92,10 @@ class TestTier2F7Approvals(unittest.TestCase):
     ) -> None:
         model_id = pick_ollama_model()
 
-        # Ensure restricted default is active
         approvals = self.client.ssa_approvals()
         self.assertEqual(approvals.status, 200, approvals.text)
         self.assertIs(approvals.require_json()["full_access"], False)
 
-        # Case A: reject with Turkish reason
         target_a = self.cluster.sandbox_dir / f"reject_a_{uuid.uuid4().hex[:6]}.txt"
         q_a = self.client.ssa_query(
             model_id=model_id,
@@ -119,13 +117,11 @@ class TestTier2F7Approvals(unittest.TestCase):
         self.assertEqual(ra_json.get("action_id"), act_a)
         self.assertFalse(target_a.exists(), "Rejected action must NOT execute!")
 
-        # Approving an already-rejected action_id must be refused
         double_approve = self.client.ssa_approve(act_a)
         self.assertIn(double_approve.status, (400, 404, 409), double_approve.text)
         self.assertIn("error", double_approve.require_json())
         self.assertFalse(target_a.exists())
 
-        # Case B: reject without reason (omitted)
         target_b = self.cluster.sandbox_dir / f"reject_b_{uuid.uuid4().hex[:6]}.txt"
         q_b = self.client.ssa_query(
             model_id=model_id,
@@ -173,7 +169,6 @@ class TestTier2F7Approvals(unittest.TestCase):
             self.assertEqual(app1_json.get("status"), "awaiting_approval")
             self.assertTrue(app1_json.get("requires_approval"))
 
-        # Double-approve on step1_id must fail cleanly without re-running
         reapprove = self.client.ssa_approve(step1_id)
         self.assertIn(reapprove.status, (400, 404, 409), reapprove.text)
         self.assertIn("error", reapprove.require_json())

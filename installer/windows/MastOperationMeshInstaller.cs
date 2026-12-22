@@ -424,7 +424,6 @@ namespace MassPortalInstaller
             }
             else if (!purgeDataArg)
             {
-                // Silent uninstall (e.g. WinGet) defaults to clean full removal.
                 purgeData = true;
             }
 
@@ -608,7 +607,6 @@ namespace MassPortalInstaller
         private ReleaseInfo _latestRelease = null;
         private TextBlock _versionBadgeLbl;
 
-        // Warm Obsidian & Cream palette (matches Master WebUI)
         private static readonly SolidColorBrush BgBrush = HexBrush("#0B0A08");
         private static readonly SolidColorBrush SurfaceBrush = HexBrush("#131210");
         private static readonly SolidColorBrush Surface2Brush = HexBrush("#1B1916");
@@ -1545,7 +1543,6 @@ namespace MassPortalInstaller
                     json = await wc.DownloadStringTaskAsync(new Uri(apiUrl));
                 }
 
-                // Match each release tag_name and check whether that exact tag has both required assets in the JSON payload.
                 var tagMatches = Regex.Matches(json, @"""tag_name""\s*:\s*""([^""]+)""");
                 ReleaseInfo best = null;
                 int[] bestKey = null;
@@ -1556,7 +1553,6 @@ namespace MassPortalInstaller
                     string tag = tm.Groups[1].Value.Trim();
                     if (string.IsNullOrEmpty(tag) || !seen.Add(tag)) continue;
 
-                    // Check draft flag and published_at near this tag_name
                     int startIdx = tm.Index;
                     int sliceLen = Math.Min(900, json.Length - startIdx);
                     string hdrSlice = json.Substring(startIdx, sliceLen);
@@ -1581,8 +1577,6 @@ namespace MassPortalInstaller
                     }
                     else
                     {
-                        // Compare (major, minor, patch) first; when equal (e.g. EUS-7.0 vs newer EUS-7.0-rc3),
-                        // prefer the newer published_at timestamp so an older build never overrides a newer RC/fix!
                         int baseCmp = 0;
                         for (int i = 0; i < 3; i++)
                         {
@@ -1615,7 +1609,6 @@ namespace MassPortalInstaller
             }
             catch
             {
-                // Fallback below if GitHub API is offline or rate-limited
             }
 
             string fbBase = string.Format("https://github.com/{0}/releases/download/{1}", GithubRepo, FallbackReleaseTag);
@@ -1940,10 +1933,8 @@ namespace MassPortalInstaller
             string masterExe = Path.Combine(installDir, @"build\Release\mass_master.exe");
             string nodeExe = Path.Combine(installDir, @"build\Release\mass_node.exe");
 
-            // Harden install directory ACLs (SYSTEM + Administrators only) before starting elevated services
             RunProc("icacls", string.Format("\"{0}\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\"", installDir), null, null);
 
-            // Free, open source (GNU AGPLv3), no license key, no device limit; device auth uses offline mTLS certs.
             var mPsi = new ProcessStartInfo(masterExe,
                 "--db mass_state.db --cert certs\\master.crt --key certs\\master.key --ca certs\\ca.crt --webui-dir webui --enable-discovery --log-file logs\\master.log")
             {
@@ -2387,7 +2378,6 @@ namespace MassPortalInstaller
 
         private MainWindow(bool silentMode)
         {
-            // Headless helper instance used by RunSilentMasterInstall; avoids constructing WPF controls.
         }
 
         private async Task CheckAndApplyUpdateAsync(string dir)

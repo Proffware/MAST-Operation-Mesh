@@ -348,7 +348,6 @@ def inspect_linux_contracts(backend_dir: Path | str | None = None) -> dict[str, 
         ),
     }
 
-# Unicode / Turkish & Special-Character Sandbox Fixture
 
 @dataclass
 class UnicodeSandbox:
@@ -404,7 +403,6 @@ def create_unicode_sandbox(base_dir: Path | str | None = None) -> UnicodeSandbox
         _owns_root=owns,
     )
 
-# Safe Visible Window Fixture (F1 Window Management)
 
 def _win32_find_visible_hwnds_by_title(
     title_substring: str,

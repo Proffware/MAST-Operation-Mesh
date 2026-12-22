@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object PortalPalette {
-    // Mast Operation Mesh V7 — Warm Obsidian & Cream palette
     val Background      = Color(0xFF0B0A08)
     val SurfaceCard     = Color(0xFF131210)
     val SurfaceElevated = Color(0xFF1B1916)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import socket
 
-# Production MASSPORTAL Master (6277/8444), Node (8445), and Ollama (11434) ports.
 FORBIDDEN_PORTS: frozenset[int] = frozenset({6277, 8444, 8445, 11434})
 
 

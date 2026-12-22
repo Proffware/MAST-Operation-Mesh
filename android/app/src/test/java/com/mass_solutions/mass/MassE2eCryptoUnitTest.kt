@@ -31,12 +31,10 @@ class MassE2eCryptoUnitTest {
             salt = salt
         )
 
-        // Wire JSON must never reveal plaintext or sudo password
         assertFalse(wireJson.contains("MyTopPassword99"))
         assertFalse(wireJson.contains("echo s3cr3t"))
         assertTrue(wireJson.contains("ECDH-P256-HKDF-SHA256-AES256GCM"))
 
-        // Server decrypts envelope with its private key and same AAD/salt
         val decrypted = MassE2eCrypto.decryptEnvelope(
             ownEphemeralPriv = serverKp.private,
             envelopeJson = wireJson,
@@ -45,7 +43,6 @@ class MassE2eCryptoUnitTest {
         )
         assertEquals(secretCmd, decrypted.toString(Charsets.UTF_8))
 
-        // Server encrypts response to client ephemeral public key
         val clientPubPem = pemFromPub(clientEph.public)
         val respAad = "RESP\n/v1/console/exec\n$salt"
         val (respWire, _) = MassE2eCrypto.encryptEnvelope(
@@ -57,7 +54,6 @@ class MassE2eCryptoUnitTest {
         val decResp = MassE2eCrypto.decryptEnvelope(clientEph.private, respWire, respAad, salt)
         assertArrayEquals("""{"ok":true,"output":"done"}""".toByteArray(Charsets.UTF_8), decResp)
 
-        // Wrong AAD must fail GCM tag verification
         var failed = false
         try {
             MassE2eCrypto.decryptEnvelope(serverKp.private, wireJson, "GET\n/v1/health\n$salt", salt)

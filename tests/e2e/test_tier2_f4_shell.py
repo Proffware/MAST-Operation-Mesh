@@ -101,7 +101,6 @@ class TestTier2F4Shell(unittest.TestCase):
         self.assertIn(marker, data["output"])
 
     def test_f4_shell_exec_large_output_and_turkish_utf8_no_deadlock(self) -> None:
-        # >80KB stdout + concurrent stderr + Turkish UTF-8 output without pipe deadlock
         py_code = (
             "import sys; "
             "sys.stdout.buffer.write(('MASSPORTAL_öüğşıçÖÜĞŞİÇ_' * 4000).encode('utf-8')); "

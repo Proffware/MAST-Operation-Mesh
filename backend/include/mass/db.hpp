@@ -107,8 +107,8 @@ public:
 
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
-    Database(Database&&) noexcept = default;
-    Database& operator=(Database&&) noexcept = default;
+    Database(Database&&) noexcept = delete;
+    Database& operator=(Database&&) noexcept = delete;
 
     bool init_schema();
 
