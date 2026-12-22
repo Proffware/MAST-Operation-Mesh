@@ -762,12 +762,12 @@ void mount_webui_routes(
         if (rmm::verify_totp_sha1(*secret_opt, code, 0, 1, mfa.value("last_step", static_cast<std::int64_t>(0)), &matched_step)) {
             ok_mfa = cbp->update_user_totp_last_step(ident.username, matched_step);
         } else {
-            auto rc_arr = nlohmann::json::parse(mfa.value("recovery_codes_json", "[]"), nullptr, false);
+            const nlohmann::json rc_arr = nlohmann::json::parse(mfa.value("recovery_codes_json", "[]"), nullptr, false);
             if (rc_arr.is_array()) {
                 nlohmann::json remaining = nlohmann::json::array();
                 bool used_one = false;
-                for (const auto& entry : rc_arr) {
-                    if (!used_one && entry.is_string() && verify_password_pbkdf2(code, entry.get<std::string>())) {
+                for (const nlohmann::json& entry : rc_arr) {
+                    if (!used_one && entry.is_string() && verify_password_pbkdf2(code, entry.get_ref<const std::string&>())) {
                         used_one = true;
                         continue;
                     }
@@ -1439,9 +1439,12 @@ void mount_webui_routes(
             return;
         }
         std::vector<std::string> eps;
-        for (const auto& item : body["endpoints"]) {
-            if (item.is_string() && !item.get<std::string>().empty()) {
-                eps.push_back(item.get<std::string>());
+        for (const nlohmann::json& item : body["endpoints"]) {
+            if (item.is_string()) {
+                const std::string& ep = item.get_ref<const std::string&>();
+                if (!ep.empty()) {
+                    eps.push_back(ep);
+                }
             }
         }
         const auto [status, payload] = cbp->set_ai_endpoints(eps);
