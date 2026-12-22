@@ -110,7 +110,6 @@
 
   const $ = (id) => document.getElementById(id);
 
-  // ==================== RELOAD STATE PERSISTENCE ====================
   const UI_STATE_KEY = 'mass_webui_state_v1';
   const PENDING_POWER_KEY = 'mass_pending_power_v1';
   const PERSIST_EXCLUDE_IDS = new Set([
@@ -138,7 +137,6 @@
       const prunedTimers = {};
       Object.entries(state.mesh.shutdownTimers || {}).forEach(([k, t]) => {
         if (!t) return;
-        // Keep active timers and recently cancelled timers (last 10 min) so cancelled state survives reload
         if ((!t.cancelled && Number(t.expiresAt) > nowMs - 5000) || (t.cancelled && Number(t.cancelledAt || t.expiresAt || 0) > nowMs - 600000)) {
           prunedTimers[k] = t;
         }
@@ -291,12 +289,10 @@
   }
 
   function captureEditorDraft() {
-    // Do not persist remote file contents into plaintext localStorage
     return null;
   }
 
   function captureMemModalDraft() {
-    // Do not persist AI session memory contents into plaintext localStorage
     return null;
   }
 
@@ -601,7 +597,6 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  // Single unified threshold helper: normal stays pure cream (no color class)
   const tone = (v, warn = 80, danger = 92) => {
     const n = Number(v) || 0;
     return n >= danger ? 'danger' : n >= warn ? 'warn' : 'normal';
@@ -610,7 +605,6 @@
   const toneTextClass = (t) => t === 'danger' ? 'is-danger' : (t === 'warn' ? 'is-warn' : '');
   const toneBarClass = (t) => t === 'danger' ? 'danger' : (t === 'warn' ? 'warn' : '');
 
-  // Razor-sharp vector SVG dots & hollow rings (zero subpixel pixelation at any DPI)
   function statusDotSvg(filled, toneCls = '', title = '') {
     const cls = toneCls || (filled ? 'online' : 'offline');
     const titleAttr = title ? ` aria-label="${esc(title)}"` : ' aria-hidden="true"';
@@ -661,7 +655,6 @@
     setTimeout(() => el.remove(), 3600);
   }
 
-  // Animated Segmented Control Sliding Thumb helper (exact equal x-px inset on top, bottom, left, right)
   function positionSegThumb(containerId, thumbId) {
     const box = $(containerId);
     const thumb = $(thumbId);
@@ -893,7 +886,6 @@
     if (tooltipText) el.title = tooltipText;
   }
 
-  // ==================== DATA FETCHERS ====================
 
   async function fetchNodes() {
     const r = await api('/api/nodes');
@@ -999,7 +991,6 @@
     }
   }
 
-  // ==================== 1. DASHBOARD ====================
 
   function buildSparklineSvg(values, color) {
     const ptsArr = (values && values.length >= 2) ? values : [values?.[0] || 0, values?.[0] || 0];
@@ -1423,26 +1414,77 @@
       if (pollHandle) { clearInterval(pollHandle); pollHandle = null; }
     };
 
+    const treeResp = await api('/api/rmm/tenants/tree').catch(() => ({ ok: false, data: {} }));
+    const tree = (treeResp.ok && treeResp.data) ? treeResp.data : {};
+    const orgs = tree.organizations || [{ id: 1, name: 'Default Organization' }];
+    const clients = tree.clients || [{ id: 1, org_id: 1, name: 'Default Client' }];
+    const sites = tree.sites || [{ id: 1, client_id: 1, name: 'Default Site' }];
+    const groups = tree.groups || [{ id: 1, site_id: 1, name: 'Default Group' }];
+
+    const copyText = async (txt, msg) => {
+      if (!txt) return;
+      try { await navigator.clipboard.writeText(txt); toast(msg, 'ok'); } catch (_) { toast('Copy failed — select manually', 'warn'); }
+    };
+
+    const loadActiveTokens = async () => {
+      const host = $('join-active-tokens');
+      if (!host) return;
+      const tr = await api('/api/nodes/join-tokens').catch(() => ({ ok: false }));
+      const toks = (tr.ok && tr.data && Array.isArray(tr.data.tokens)) ? tr.data.tokens : [];
+      if (!toks.length) {
+        host.innerHTML = '<div style="font-size:12px;color:var(--text-3);padding:6px 0;">No active join tokens.</div>';
+        return;
+      }
+      host.innerHTML = toks.map(t => {
+        const expStr = t.expires_at ? new Date(t.expires_at * 1000).toLocaleTimeString() : '-';
+        const stateLbl = t.revoked ? 'Revoked' : ('Expires ' + expStr);
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid var(--divider);font-size:12px;">
+          <span class="mono" style="color:var(--text-2);">${esc(t.id)} · C${esc(t.client_id)}/S${esc(t.site_id)}/G${esc(t.group_id)}${t.bound_node_id ? ' · ' + esc(t.bound_node_id) : ''}</span>
+          <span style="display:flex;align-items:center;gap:8px;">
+            <span style="color:var(--text-3);">${esc(stateLbl)}</span>
+            ${t.revoked ? '' : `<button type="button" class="btn btn-xs" data-revoke-jt="${esc(t.id)}">Revoke</button>`}
+          </span>
+        </div>`;
+      }).join('');
+      host.querySelectorAll('[data-revoke-jt]').forEach(btn => {
+        btn.onclick = async () => {
+          const tid = btn.dataset.revokeJt;
+          const dr = await api('/api/nodes/join-tokens/' + encodeURIComponent(tid), { method: 'DELETE' });
+          if (dr.ok) { toast('Join token revoked', 'ok'); loadActiveTokens(); }
+          else toast((dr.data && dr.data.error) || 'Failed to revoke token', 'danger');
+        };
+      });
+    };
+
     const loadToken = async () => {
       const box = $('join-token-uri');
       if (box) box.value = 'Generating single-use Join Token...';
-      const r = await api('/api/nodes/join-token', { method: 'POST', body: JSON.stringify({ ttl_seconds: 600 }) });
+      const payload = {
+        ttl_seconds: Number($('join-ttl-sel')?.value || 600),
+        org_id: Number($('join-org-sel')?.value || 1),
+        client_id: Number($('join-client-sel')?.value || 1),
+        site_id: Number($('join-site-sel')?.value || 1),
+        group_id: Number($('join-group-sel')?.value || 1),
+        bound_node_id: ($('join-bound-node')?.value || '').trim()
+      };
+      const r = await api('/api/nodes/join-token', { method: 'POST', body: JSON.stringify(payload) });
       if (!r.ok || !r.data.ok) {
         if (box) box.value = '';
-        toast(r.data.error || 'Failed to generate Join Token', 'danger');
+        toast((r.data && r.data.error) || 'Failed to generate Join Token', 'danger');
         return;
       }
       const d = r.data;
       const uri = d.join_uri || '';
       if ($('join-token-uri')) $('join-token-uri').value = uri;
       if ($('join-master-meta')) {
-        $('join-master-meta').textContent = `Master ${d.master_ip}:${d.portal_port} (mTLS :${d.mtls_port}) · CA ${(d.ca_sha256 || '').slice(0, 16)}...`;
+        $('join-master-meta').textContent = `Master ${d.master_ip}:${d.portal_port} (mTLS :${d.mtls_port}) · CA ${(d.ca_sha256 || '').slice(0, 16)}... · Scope O${payload.org_id}/C${payload.client_id}/S${payload.site_id}/G${payload.group_id}`;
       }
+      const cmds = d.install_commands || {};
       if ($('join-cmd-linux')) {
-        $('join-cmd-linux').textContent = `./setup_mass_node_v3.bash --join "${uri}"`;
+        $('join-cmd-linux').textContent = cmds.sh || `./setup_mass_node_v3.bash --join '${uri}'`;
       }
       if ($('join-cmd-win')) {
-        $('join-cmd-win').textContent = `.\\setup_mass_node_v3.bat --join "${uri}"`;
+        $('join-cmd-win').textContent = cmds.powershell || `.\\setup_mass_node_v3.bat --join '${uri}'`;
       }
       expiresAt = Date.now() + (d.expires_in_sec || 600) * 1000;
       const tick = () => {
@@ -1457,53 +1499,59 @@
       if (timerHandle) clearInterval(timerHandle);
       tick();
       timerHandle = setInterval(tick, 1000);
+      loadActiveTokens();
     };
 
+    const optHtml = (list, labelKey = 'name') => list.map(item => `<option value="${esc(item.id)}">${esc(item[labelKey] || ('#' + item.id))}</option>`).join('');
+
     openDialog({
-      title: 'Add Node — 1-Click Automatic mTLS Enrollment',
+      title: 'Add Node — Scoped CSR mTLS Enrollment',
       large: true,
       bodyHtml: `
         <div style="display:flex;flex-direction:column;gap:14px;">
           <div style="font-size:13px;color:var(--text-2);line-height:1.5;">
-            No manual certificate creation or file copying required. Paste this single-use Join Token into the
-            <strong>Mast Operation Mesh GUI Installer</strong> (or CLI) on the new machine to automatically issue and install its dedicated ECDSA P-256 mTLS certificate.
+            Generate a single-use, hashed, tenant-scoped Join Token. The enrolling agent generates its ECDSA P-256 private key locally and sends only a PKCS#10 CSR over CA-pinned TLS 1.3.
           </div>
 
-          <div style="padding:12px 0;border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);">
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px 0;border-top:1px solid var(--divider);border-bottom:1px solid var(--divider);">
+            <label style="font-size:11px;color:var(--text-3);">Organization<select id="join-org-sel" class="input" style="margin-top:4px;font-size:12px;">${optHtml(orgs)}</select></label>
+            <label style="font-size:11px;color:var(--text-3);">Client<select id="join-client-sel" class="input" style="margin-top:4px;font-size:12px;">${optHtml(clients)}</select></label>
+            <label style="font-size:11px;color:var(--text-3);">Site<select id="join-site-sel" class="input" style="margin-top:4px;font-size:12px;">${optHtml(sites)}</select></label>
+            <label style="font-size:11px;color:var(--text-3);">Group<select id="join-group-sel" class="input" style="margin-top:4px;font-size:12px;">${optHtml(groups)}</select></label>
+            <label style="font-size:11px;color:var(--text-3);grid-column:span 2;">Bind Node ID (optional)<input id="join-bound-node" class="input mono" placeholder="e.g. rack-srv-01" style="margin-top:4px;font-size:12px;"></label>
+            <label style="font-size:11px;color:var(--text-3);">TTL<select id="join-ttl-sel" class="input" style="margin-top:4px;font-size:12px;"><option value="600">10 min</option><option value="1800">30 min</option><option value="3600">60 min</option></select></label>
+            <div style="display:flex;align-items:flex-end;"><button class="btn btn-primary btn-sm" id="join-regen-uri" style="width:100%;">Generate Token</button></div>
+          </div>
+
+          <div style="padding:4px 0 12px 0;border-bottom:1px solid var(--divider);">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
               <span class="overline">Single-Use Join Token</span>
               <span id="join-token-ttl" class="mono" style="font-size:11.5px;color:var(--text-3);">Generating...</span>
             </div>
             <div style="display:flex;gap:8px;align-items:center;">
               <input id="join-token-uri" class="input mono" readonly value="Generating..." style="font-size:12px;">
-              <button class="btn btn-primary btn-sm" id="join-copy-uri" style="white-space:nowrap;">Copy Token</button>
-              <button class="btn btn-sm" id="join-regen-uri" style="white-space:nowrap;">Regenerate</button>
+              <button class="btn btn-primary btn-sm" id="join-copy-uri" style="white-space:nowrap;">Copy URI</button>
             </div>
             <div id="join-master-meta" class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:8px;"></div>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:12px 0;border-bottom:1px solid var(--divider);">
-            <div>
-              <div class="overline" style="margin-bottom:6px;">Option A — Windows GUI Installer</div>
-              <div style="font-size:12.5px;color:var(--text-2);line-height:1.5;">
-                1. Run <span class="mono">Mast-Operation-Mesh-Installer.exe</span> on the target PC.<br>
-                2. Select <strong>Join as Worker Node</strong>.<br>
-                3. Paste the Join Token above and click <strong>Install &amp; Connect</strong>.
-              </div>
+          <div style="display:flex;flex-direction:column;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--divider);">
+            <div class="overline">1-Line Install Commands (SHA-256 Verified)</div>
+            <div style="font-size:11.5px;color:var(--text-3);">Linux / Raspberry Pi (sh):</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <code id="join-cmd-linux" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+              <button class="btn btn-xs" id="join-copy-linux">Copy</button>
             </div>
-            <div>
-              <div class="overline" style="margin-bottom:6px;">Option B — 1-Line Terminal</div>
-              <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Linux / Raspberry Pi:</div>
-              <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
-                <code id="join-cmd-linux" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
-                <button class="btn btn-xs" id="join-copy-linux">Copy</button>
-              </div>
-              <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Windows PowerShell:</div>
-              <div style="display:flex;gap:6px;align-items:center;">
-                <code id="join-cmd-win" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
-                <button class="btn btn-xs" id="join-copy-win">Copy</button>
-              </div>
+            <div style="font-size:11.5px;color:var(--text-3);">Windows (PowerShell):</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <code id="join-cmd-win" class="mono" style="font-size:11px;color:var(--text);padding:4px 0;border-bottom:1px solid var(--divider);flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+              <button class="btn btn-xs" id="join-copy-win">Copy</button>
             </div>
+          </div>
+
+          <div>
+            <div class="overline" style="margin-bottom:4px;">Active Join Tokens</div>
+            <div id="join-active-tokens" style="max-height:110px;overflow-y:auto;"></div>
           </div>
 
           <div id="join-live-status" style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-3);padding:6px 0;">
@@ -1515,10 +1563,6 @@
     });
 
     await loadToken();
-    const copyText = async (txt, msg) => {
-      if (!txt) return;
-      try { await navigator.clipboard.writeText(txt); toast(msg, 'ok'); } catch (_) { toast('Copy failed — select manually', 'warn'); }
-    };
     if ($('join-copy-uri')) $('join-copy-uri').onclick = () => copyText($('join-token-uri').value, 'Join Token copied');
     if ($('join-regen-uri')) $('join-regen-uri').onclick = () => loadToken();
     if ($('join-copy-linux')) $('join-copy-linux').onclick = () => copyText($('join-cmd-linux').textContent, 'Linux command copied');
@@ -1691,7 +1735,6 @@
     }
   }
 
-  // ==================== 2. REMOTE DESKTOP ====================
 
   function openNodeDesktop(nodeId) { state.desktop.nodeId = nodeId; $('dt-node').value = nodeId; switchView('desktop'); startDesktopStream(); }
 
@@ -1852,7 +1895,6 @@
     else if (e.key.length === 1) sendDesktopInput({ type: 'text', text: e.key });
   });
 
-  // ==================== 3. CONSOLE ====================
 
   function activeConsoleTab() { return state.consoleTabs.find(t => t.id === state.activeConsoleTabId) || state.consoleTabs[0]; }
   function renderConsoleTabs() {
@@ -1915,7 +1957,6 @@
   $('con-quick-strip').innerHTML = QUICK_COMMANDS.map(c => `<button class="chip" data-qcmd="${esc(c)}">${esc(c)}</button>`).join('');
   $('con-quick-strip').onclick = (e) => { const b = e.target.closest('[data-qcmd]'); if (b) executeConsoleCommand(b.dataset.qcmd); };
 
-  // ==================== 4. FILES ====================
 
   function joinRemotePath(dir, name) {
     if (!dir) return name;
@@ -2137,7 +2178,6 @@
     if (r.ok && r.data.ok) { toast('Transfer started', 'ok'); refreshTransfers(); } else toast(r.data.error || 'Failed', 'danger');
   };
 
-  // ==================== 5. SYSTEM & WINDOWS ====================
 
   async function refreshSystemView() {
     const nodeId = $('sys-node').value || state.system.nodeId;
@@ -2249,7 +2289,6 @@
     };
   });
 
-  // ==================== MARKDOWN & DIAGRAM RENDERER (SI MESH) ====================
 
   const meshBlockStore = new Map();
   let meshBlockSeq = 0;
@@ -2318,7 +2357,6 @@
       if (doc.querySelector('parsererror')) return null;
       const svg = doc.documentElement;
       if (!svg || svg.tagName.toLowerCase() !== 'svg') return null;
-      // Strict case-insensitive SVG element allowlist (blocks foreignObject, script, iframe, style, use, animate, etc.)
       const ALLOWED_TAGS = new Set([
         'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
         'text', 'tspan', 'defs', 'lineargradient', 'radialgradient', 'stop',
@@ -2335,7 +2373,6 @@
         Array.from(el.attributes).forEach(attr => {
           const name = attr.name.toLowerCase();
           const val = (attr.value || '').replace(/[\u0000-\u0020]+/g, '').toLowerCase();
-          // Strip event handlers, inline style, and ALL data-* attributes (prevents delegated clickjacking)
           if (name.startsWith('on') || name.startsWith('data-') || name === 'style' || name === 'srcdoc') {
             el.removeAttribute(attr.name);
             return;
@@ -2439,7 +2476,6 @@
     });
     s = stripProseEmojis(s);
     s = esc(s);
-    // Safe images ![alt](url)
     s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
       const u = url.trim();
       if (/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(u)) {
@@ -2447,7 +2483,6 @@
       }
       return alt;
     });
-    // Safe links [label](url)
     s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
       const u = url.trim();
       if (/^(https?:\/\/|\/|#)/i.test(u)) {
@@ -2460,7 +2495,6 @@
     s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
     s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
     s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
-    // Highlight threshold-exceeding utilization percentages (>=80% warn, >=92% danger) and critical temps (>=75C warn, >=88C danger)
     s = s.replace(/(~?\b\d{2,3}(?:\.\d+)?%)/g, (full) => {
       const val = parseFloat(full.replace(/[^0-9.]/g, ''));
       if (!Number.isFinite(val) || val < 80 || val > 100) return full;
@@ -2493,12 +2527,10 @@
       return `\n\u0000BLK_${idx}\u0000\n`;
     };
 
-    // 1. Extract fenced code & diagram blocks (``` or ~~~)
     text = text.replace(/^(```|~~~)([^\n]*)\n([\s\S]*?)^\1[ \t]*$/gm, (_, _f, lang, code) => {
       return stash(buildCodeOrDiagramCard(lang, code.replace(/\n$/, '')));
     });
 
-    // 2. Extract standalone inline <svg ...>...</svg> drawings outside fences
     text = text.replace(/<svg\b[\s\S]*?<\/svg>/gi, (svgRaw) => {
       const clean = sanitizeSvgMarkup(svgRaw);
       if (!clean) return svgRaw;
@@ -2515,7 +2547,6 @@
 
       if (!trimmed) { i++; continue; }
 
-      // Stashed block placeholder
       const blkM = trimmed.match(/^\u0000BLK_(\d+)\u0000$/);
       if (blkM) {
         out.push(blocks[Number(blkM[1])]);
@@ -2523,7 +2554,6 @@
         continue;
       }
 
-      // Headings
       const hM = trimmed.match(/^(#{1,6})\s+(.+)$/);
       if (hM) {
         const lvl = hM[1].length;
@@ -2532,14 +2562,12 @@
         continue;
       }
 
-      // Horizontal rule
       if (/^([-*_])\1{2,}\s*$/.test(trimmed)) {
         out.push('<hr>');
         i++;
         continue;
       }
 
-      // GFM Table
       if (trimmed.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
         const headers = splitTableRow(lines[i]);
         const alignCells = splitTableRow(lines[i + 1]).map(c => {
@@ -2560,7 +2588,6 @@
         continue;
       }
 
-      // Blockquote
       if (/^>\s?/.test(trimmed)) {
         const qLines = [];
         while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
@@ -2571,7 +2598,6 @@
         continue;
       }
 
-      // Unordered / Task list
       if (/^\s*[-*+]\s+/.test(line)) {
         const items = [];
         while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
@@ -2589,7 +2615,6 @@
         continue;
       }
 
-      // Ordered list
       if (/^\s*\d+\.\s+/.test(line)) {
         const items = [];
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -2600,7 +2625,6 @@
         continue;
       }
 
-      // Paragraph
       const pLines = [];
       while (
         i < lines.length &&
@@ -2658,7 +2682,6 @@
     }
   }
 
-  // ==================== 6. SI MESH STUDIO ====================
 
   function loadMeshThreads() {
     try { const raw = localStorage.getItem('mass_mesh_threads_v3'); if (raw) state.mesh.threads = JSON.parse(raw); } catch (_) {}
@@ -2741,7 +2764,6 @@
       ? `${esc(shortModelTrim)} &rarr; ${esc(targetName)} · <span style="color:${pol.cls === 'danger' ? 'var(--danger)' : 'var(--text-2)'}">${esc(pol.label)}</span>`
       : `<span style="color:var(--warn)">Dispatch disabled until an AI model is available</span>`;
 
-    // Policy segmented control: cream thumb always; red border ONLY when Autonomous
     const pseg = $('mesh-policy-seg');
     pseg.classList.toggle('tone-danger', state.mesh.policy === 'autonomous');
     pseg.querySelectorAll('.seg-btn').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.policy === state.mesh.policy)));
@@ -3253,7 +3275,6 @@
 
   const chipStrip = $('mesh-chip-strip');
   chipStrip.innerHTML = PROMPT_CARDS.map(c => `<button class="chip" data-mprompt="${esc(c.prompt)}">${ICONS[c.icon]}<span>${esc(c.title)}</span></button>`).join('');
-  // Enable mouse-wheel horizontal scroll + click-and-drag scrolling on the quick prompts bar
   let chipDragDown = false, chipDragMoved = false, chipStartX = 0, chipStartScroll = 0;
   chipStrip.addEventListener('wheel', (e) => {
     if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
@@ -3541,7 +3562,6 @@
     renderMeshChat(true);
   }
 
-  // ==================== 7. APPROVALS ====================
 
   function renderApprovals() {
     const pend = $('approvals-pending-list');
@@ -3570,7 +3590,6 @@
   };
   $('approvals-refresh-btn').onclick = fetchApprovals;
 
-  // ==================== 8. SETTINGS & AUDIT ====================
 
   function renderSettings() {
     const s = state.settings; if (!s) return;
@@ -3667,7 +3686,6 @@
   $('audit-limit').onchange = fetchAudit;
   $('audit-refresh-btn').onclick = fetchAudit;
 
-  // ==================== 9-13. V7 FLEET OPERATIONS MODULE ====================
 
   function formatCountdownMmSs(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -3685,7 +3703,6 @@
       const serverList = (r.data.pending_power || []).filter(p => p.status === 'scheduled');
       state.pendingPower = serverList;
 
-      // Reconcile localPendingPower with authoritative server list, preserving brand-new (<6s) local entries
       const nowSec = Math.floor(Date.now() / 1000);
       const serverKeys = new Set(serverList.map(p => `${p.node_id}:${p.mode}`));
       const recentLocal = (state.localPendingPower || []).filter(lp => {
@@ -3693,7 +3710,6 @@
         const key = `${lp.node_id}:${lp.mode}`;
         return !serverKeys.has(key) && (nowSec - Number(lp.created_at_epoch || 0)) < 6 && Number(lp.execute_at_epoch) > nowSec;
       });
-      // Mirror server items into localPendingPower (with adjusted wall-clock epoch) so 0ms reload always displays them
       const mirrored = serverList.map(pp => Object.assign({}, pp, {
         execute_at_epoch: Number(pp.execute_at_epoch) + (Number(state.serverClockOffsetSec) || 0),
         localOnly: false,
@@ -3701,7 +3717,6 @@
       }));
       state.localPendingPower = mirrored.concat(recentLocal);
 
-      // Sync active server items into mesh shutdownTimers if matching
       const serverNow = nowSec - (Number(state.serverClockOffsetSec) || 0);
       Object.values(state.mesh.shutdownTimers || {}).forEach(t => {
         if (!t || t.cancelled) return;
@@ -3764,7 +3779,6 @@
           ok = true;
           msg = r.data.already_closed ? 'Power action already closed' : `Cancelled scheduled power action on ${nodeId || ('#' + numId)}`;
         } else if (r.status === 404 && nodeId) {
-          // Fallback for older Master builds without /api/fleet/pending-power/cancel
           const fb = await api('/api/node/action', { method: 'POST', body: JSON.stringify({ node_id: nodeId, action: 'power.control', params: { mode: 'cancel' } }) });
           if (fb.ok && fb.data.ok) { ok = true; msg = `Cancelled scheduled power action on ${nodeId}`; }
           else msg = (fb.data && fb.data.error) || 'Cancel request failed';
@@ -3772,7 +3786,6 @@
           msg = (r.data && (r.data.summary || r.data.error)) || 'Cancel request failed';
         }
       } else if (nodeId) {
-        // Try server cancel by node_id first if supported, otherwise direct power.control cancel
         let r = state.serverPendingPowerSupported
           ? await api('/api/fleet/pending-power/cancel', { method: 'POST', body: JSON.stringify({ id: 0, node_id: nodeId }) })
           : { ok: false, status: 404, data: {} };
@@ -3935,7 +3948,6 @@
     if (el) el.textContent = `${username || 'admin'} · ${role || 'admin'}`;
   }
 
-  // --- 9. Tenants, Policies & Competitor RMM Importer ---
   let rmmTenantCache = { organizations: [], clients: [], sites: [], groups: [], node_tenants: {} };
   let rmmPoliciesCache = [];
 
@@ -4069,7 +4081,6 @@
     }
   };
 
-  // --- 10. Alerts, Predictive Maintenance & Channels ---
   async function loadRmmAlertsView() {
     const st = $('rmm-alert-filter').value || 'all';
     const [ar, pr, cr, er] = await Promise.all([
@@ -4206,7 +4217,6 @@
     loadRmmAlertsView();
   };
 
-  // --- 11. Patches, Software Deploy, Inventory & Security ---
   function renderInlineOpsApproval(barEl, outEl, statusEl, actionId, label, nodeId, onDone) {
     if (!barEl || !actionId) return;
     barEl.classList.remove('hidden');
@@ -4323,7 +4333,6 @@
   $('rmm-snap-kind').onchange = loadRmmSnapshots;
   $('rmm-snap-refresh').onclick = loadRmmSnapshots;
 
-  // --- 12. Automation, Scripts, Tickets/PSA & Network SNMP ---
   $('rmm-auto-tabs').onclick = (e) => {
     const b = e.target.closest('[data-auto-tab]'); if (!b) return;
     applyRmmAutoTabUi(b.dataset.autoTab);
@@ -4470,7 +4479,6 @@
     loadRmmAutoView();
   };
 
-  // --- 13. Compliance, Client SLA Reports, RBAC, API Keys, Audit Chain & Ecosystem ---
   $('rmm-comp-tabs').onclick = (e) => {
     const b = e.target.closest('[data-comp-tab]'); if (!b) return;
     applyRmmCompTabUi(b.dataset.compTab);
@@ -4639,7 +4647,6 @@
     loadRmmComplianceView();
   };
 
-  // ==================== AUTH & BOOTSTRAP ====================
 
   async function doSetupPassword() {
     const pw = $('setup-pw-input').value;
@@ -5211,7 +5218,6 @@
     if ($('desk-quality')) $('desk-quality').value = String(mainSettings.desktopQuality || 70);
     restartAutoSyncTimer();
 
-    // Sync Main Settings UI controls
     const boolMap = {
       'mset-bool-physics': 'physics',
       'mset-bool-glass': 'glass',
@@ -5251,7 +5257,6 @@
     requestAnimationFrame(repositionAllThumbs);
   }
 
-  // Bind all Main Settings boolean slide switches
   [
     ['mset-bool-physics', 'physics'],
     ['mset-bool-glass', 'glass'],
@@ -5322,7 +5327,6 @@
     unifiedCfg.draft = {};
     unifiedCfg.errors = {};
 
-    // Hot-apply all frontend UI & threshold settings from Single Source of Truth
     const v = unifiedCfg.values;
     if (v['ui.liquid_physics'] !== undefined) mainSettings.physics = !!v['ui.liquid_physics'];
     if (v['ui.liquid_glass'] !== undefined) mainSettings.glass = !!v['ui.liquid_glass'];
@@ -5544,7 +5548,6 @@
     if (r.ok && r.data?.ok) { hydrateUnifiedSettings(r.data); toast(`Reset ${unifiedCfg.activeCategory} to defaults`, 'ok'); }
     else toast(r.data?.error || 'Reset failed', 'danger');
   };
-  // Expand / Collapse / Fullscreen / Drag-Resize for Unified Settings Center
   (function initUnifiedSettingsWindowControls() {
     const card = $('unified-settings-card');
     const bodyWrap = $('uset-body-wrap');
@@ -5616,7 +5619,6 @@
     else toast(r.data?.error || 'Restart failed', 'danger');
   };
 
-  // Collapsible 4-Group Wireframe Rail + Star-to-Line -> MAST -> Star-Unfold Morph Animation
   (function initWireframeRail() {
     const shell = $('app-shell');
     const toggleBtn = $('rail-toggle-btn');
@@ -5624,7 +5626,6 @@
     const sidebar = $('main-sidebar');
     if (!shell || !toggleBtn || !sidebar) return;
 
-    // Body-level portal flyout so collapsed-rail tab switching is NEVER clipped by sidebar backdrop-filter
     let portal = $('rail-flyout-portal');
     if (!portal) {
       portal = document.createElement('div');
@@ -5727,7 +5728,6 @@
       if (e.key === 'Escape' && openFlyoutGroup) closeFlyouts();
     });
 
-    // Keep Fleet Op. badge dot synced with Approvals / Alerts / Tickets counts
     const syncFleetDot = () => {
       const dot = $('rail-fleet-dot');
       if (!dot) return;
@@ -5801,7 +5801,10 @@
     ];
 
     function csvEscape(v) {
-      const s = (v === null || v === undefined) ? '' : String(v);
+      let s = (v === null || v === undefined) ? '' : String(v);
+      if (/^[\t\r]/.test(s) || /^[ \t\r\n]*[=+\-@]/.test(s)) {
+        s = "'" + s;
+      }
       return /[",\r\n]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
     }
 
@@ -6022,7 +6025,6 @@
         btn.classList.toggle('active', btn.dataset.healthFilter === rmmExt.healthFilter);
       });
 
-      // Organizations health overview bar (System Dashboard mode)
       const orgStrip = $('dash-orgs-strip');
       if (orgStrip) {
         const orgs = rmmExt.tenants.organizations || [];
@@ -6051,7 +6053,6 @@
         }
       }
 
-      // Toggle Cards vs Table layout
       const cardsHost = $('dashboard-nodes');
       const tableHost = $('dashboard-table-host');
       document.querySelectorAll('#dash-layout-seg [data-layout]').forEach(b => {
@@ -6082,7 +6083,6 @@
         } else {
           tableHost.classList.add('hidden');
           cardsHost.classList.remove('hidden');
-          // Inject quick "Inspect" action into each rendered node card if not already present
           cardsHost.querySelectorAll('.node-card').forEach(card => {
             const nid = card.dataset.nodeId || '';
             if (!nid) return;
@@ -6107,7 +6107,6 @@
       }
     }
 
-    // Bind Dashboard Parity Controls
     if ($('dash-org-scope')) $('dash-org-scope').onchange = (e) => { rmmExt.orgScope = e.target.value; renderParityDashboard(); };
     if ($('dash-os-filter')) $('dash-os-filter').onchange = (e) => { rmmExt.osFilter = e.target.value; renderParityDashboard(); };
     document.querySelectorAll('#dash-health-strip [data-health-filter]').forEach(btn => {
@@ -6797,13 +6796,17 @@
       const tpl = ($('rep-template') ? $('rep-template').value : 'executive');
       const scope = ($('rep-org-scope') ? $('rep-org-scope').value : 'all');
       const nodes = (state.nodes || []).filter(n => scope === 'all' || String(nodeOrgInfo(n.node_id).orgId) === String(scope));
+      const scopedIds = new Set(nodes.map(n => n.node_id));
+      const inScopeNode = (nid) => scope === 'all' || (nid && scopedIds.has(nid));
       const online = nodes.filter(n => n.online).length;
       const healthy = nodes.filter(n => classifyHealth(n) === 'healthy').length;
-      const openAlerts = (rmmExt.alerts || []).filter(a => a.status === 'open').length;
-      const openTk = (rmmExt.tickets || []).filter(t => t.status === 'open' || t.status === 'in_progress');
-      const resolvedTk = (rmmExt.tickets || []).filter(t => t.status === 'resolved' || t.status === 'closed');
+      const openAlerts = (rmmExt.alerts || []).filter(a => a.status === 'open' && inScopeNode(a.node_id)).length;
+      const scopedTickets = (rmmExt.tickets || []).filter(t => inScopeNode(t.node_id));
+      const openTk = scopedTickets.filter(t => t.status === 'open' || t.status === 'in_progress');
+      const resolvedTk = scopedTickets.filter(t => t.status === 'resolved' || t.status === 'closed');
       const breachedTk = openTk.filter(t => computeTicketSla(t).cls === 'danger');
-      const okRuns = (rmmExt.backupRuns || []).filter(r => r.status === 'ok' || r.status === 'success').length;
+      const scopedBackups = (rmmExt.backupRuns || []).filter(r => inScopeNode(r.node_id));
+      const okRuns = scopedBackups.filter(r => r.status === 'ok' || r.status === 'success').length;
       const generated = new Date().toLocaleString();
 
       let title = 'Executive Summary';
@@ -6907,7 +6910,6 @@
       exportCsvFile(`mast-custom-${$('rep-custom-ds').value}.csv`, cols, rmmExt.customRows.map(r => cols.map(c => r[c] ?? '')));
     };
 
-    // Re-sync parity overlay cleanly whenever existing dashboard nodes or tickets re-render
     const nodesEl = $('dashboard-nodes');
     if (nodesEl) {
       let pending = false;
@@ -6927,7 +6929,6 @@
       }).observe(tkHost, { childList: true });
     }
 
-    // Initial background sync once authenticated + periodic refresh every 15s
     setTimeout(refreshParityContext, 1200);
     setInterval(() => {
       if (state.activeView === 'dashboard' || state.activeView === 'rmm-tickets') refreshParityContext();

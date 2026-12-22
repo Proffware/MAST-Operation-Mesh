@@ -62,7 +62,6 @@ nlohmann::json SettingDef::to_schema_json() const {
 
 const std::vector<SettingDef>& global_config_schema() {
     static const std::vector<SettingDef> kSchema = {
-        // 1. Startup
         {"startup.bind_host", "Master Bind Host", "Startup", "backend", "string", "0.0.0.0",
          std::nullopt, std::nullopt, R"(^[0-9a-zA-Z.:\-]+$)", {}, "MASS_BIND_HOST",
          "Interface address for Portal HTTPS (:6277) and Node mTLS (:8444) listeners.", true, false},
@@ -82,7 +81,6 @@ const std::vector<SettingDef>& global_config_schema() {
          1.0, 65535.0, "", {}, "MASS_WEBUI_PORT",
          "HTTP/HTTPS port for the Master Control Panel WebUI.", true, false},
 
-        // 2. Network
         {"network.enable_discovery", "LAN UDP Discovery", "Network", "backend", "boolean", true,
          std::nullopt, std::nullopt, "", {}, "MASS_ENABLE_DISCOVERY",
          "Respond to LAN UDP broadcast discovery probes on the Portal port.", true, false},
@@ -98,8 +96,10 @@ const std::vector<SettingDef>& global_config_schema() {
         {"network.challenge_rate_limit_per_min", "Challenge Rate Limit (/min)", "Network", "backend", "number", 2400,
          10.0, 20000.0, "", {}, "MASS_CHALLENGE_RATE_LIMIT",
          "Maximum auth challenge requests per source IP per minute.", true, false},
+        {"network.tunnel_port", "NAT Tunnel mTLS Port", "Network", "backend", "number", 0,
+         0.0, 65535.0, "", {}, "MASS_TUNNEL_PORT",
+         "Optional dedicated TLS 1.3 mTLS tunnel port for nodes behind NAT/relays (0 = disabled, e.g. 8446).", true, false},
 
-        // 3. Backend/Runtime
         {"runtime.log_level", "Log Level", "Backend/Runtime", "backend", "enum", "info",
          std::nullopt, std::nullopt, "", {"error", "warn", "info", "debug"}, "MASS_LOG_LEVEL",
          "Server verbosity written to logs/master.log.", false, false},
@@ -133,8 +133,22 @@ const std::vector<SettingDef>& global_config_schema() {
         {"runtime.llama_cpp_extra_args", "llama.cpp Extra Arguments", "Backend/Runtime", "backend", "string", "-ngl 99 -c 0 --jinja",
          std::nullopt, std::nullopt, "", {}, "MASS_LLAMA_CPP_ARGS",
          "Extra CLI flags passed to llama-server (-c 0 uses model full native context; --jinja enables tool calling).", false, false},
+        {"si.alert_triage_enabled", "Auto-Triage Critical Alerts (SI Mesh)", "Backend/Runtime", "backend", "boolean", false,
+         std::nullopt, std::nullopt, "", {}, "MASS_SI_ALERT_TRIAGE",
+         "When enabled, qualifying alerts trigger read-only diagnostics + local LLM triage (proposed fixes ALWAYS require human approval).", false, false},
+        {"si.alert_triage_timeout_sec", "SI Alert Triage Timeout (sec)", "Backend/Runtime", "backend", "number", 30,
+         5.0, 90.0, "", {}, "MASS_SI_TRIAGE_TIMEOUT",
+         "Hard timeout per alert triage LLM request so alert storms never stall Master.", false, false},
+        {"si.alert_triage_max_concurrent", "SI Alert Triage Max Concurrent", "Backend/Runtime", "backend", "number", 2,
+         1.0, 4.0, "", {}, "MASS_SI_TRIAGE_CONC",
+         "Maximum concurrent background alert triage workers.", false, false},
+        {"si.alert_triage_min_severity", "SI Alert Triage Min Severity", "Backend/Runtime", "backend", "enum", "critical",
+         std::nullopt, std::nullopt, "", {"warn", "critical"}, "MASS_SI_TRIAGE_SEV",
+         "Minimum alert severity eligible for automatic SI Mesh triage.", false, false},
+        {"security.webhook_allow_private_cidrs", "Webhook Private CIDR Allowlist", "Security", "backend", "string", "",
+         std::nullopt, std::nullopt, "", {}, "MASS_WEBHOOK_ALLOW_CIDRS",
+         "Optional comma-separated private CIDRs allowed for self-hosted webhooks (cloud metadata 169.254.169.254 is always blocked).", false, false},
 
-        // 4. Security
         {"security.full_access_default", "Full Access Mode (Master Default)", "Security", "backend", "boolean", false,
          std::nullopt, std::nullopt, "", {}, "MASS_FULL_ACCESS_DEFAULT",
          "When disabled (Restricted/Hybrid), write and shell actions require manual approval.", false, false},
@@ -160,7 +174,6 @@ const std::vector<SettingDef>& global_config_schema() {
          std::nullopt, std::nullopt, "", {}, "MASS_CF_ACCESS_CLIENT_SECRET",
          "Optional service token secret (DPAPI-encrypted at rest, never returned plaintext).", true, true},
 
-        // 5. Frontend/UI
         {"ui.theme", "Appearance Theme", "Frontend/UI", "frontend", "enum", "dark",
          std::nullopt, std::nullopt, "", {"dark", "light"}, "",
          "Switch between OLED Dark and crisp Light appearance.", false, false},
@@ -198,7 +211,6 @@ const std::vector<SettingDef>& global_config_schema() {
          10.0, 100.0, "", {}, "",
          "Default JPEG compression quality (lower saves bandwidth on 5G/WAN).", false, false},
 
-        // 6. Thresholds
         {"thresholds.cpu_warn_pct", "CPU Warning Threshold (%)", "Thresholds", "frontend", "number", 80,
          40.0, 99.0, "", {}, "", "CPU percentage that highlights the bar in amber.", false, false},
         {"thresholds.cpu_crit_pct", "CPU Critical Threshold (%)", "Thresholds", "frontend", "number", 92,
@@ -216,7 +228,6 @@ const std::vector<SettingDef>& global_config_schema() {
         {"thresholds.temp_crit_c", "Temperature Critical (°C)", "Thresholds", "frontend", "number", 88,
          60.0, 110.0, "", {}, "", "CPU/GPU thermal critical threshold in Celsius.", false, false},
 
-        // 7. Advanced
         {"advanced.ai_endpoints_json", "Custom Local AI Endpoints (JSON)", "Advanced", "backend", "json", nlohmann::json::array(),
          std::nullopt, std::nullopt, "", {}, "MASS_AI_ENDPOINTS",
          "JSON array of local OpenAI/Ollama base URLs (e.g. [\"http://127.0.0.1:11434\"]).", false, false},
@@ -327,7 +338,6 @@ std::optional<nlohmann::json> ConfigStore::read_env_typed(const SettingDef& def)
     if (def.type == "json") {
         auto parsed = nlohmann::json::parse(raw, nullptr, false);
         if (!parsed.is_discarded()) return parsed;
-        // Support comma-separated endpoints for MASS_AI_ENDPOINTS
         nlohmann::json arr = nlohmann::json::array();
         std::string cur;
         for (char c : raw) {
@@ -446,7 +456,6 @@ PatchResult ConfigStore::patch(const nlohmann::json& updates) {
         return res;
     }
 
-    // 1. Validate every single key before mutating anything (all-or-nothing transaction)
     std::unordered_map<std::string, nlohmann::json> staged = user_overrides_;
     for (auto it = updates.begin(); it != updates.end(); ++it) {
         const auto* def = find_setting_def(it.key());
@@ -460,7 +469,6 @@ PatchResult ConfigStore::patch(const nlohmann::json& updates) {
                 continue;
             }
             const std::string s = it.value().get<std::string>();
-            // Preserve existing secret when masked or blank
             if (s.empty() || s == kSecretMask) continue;
             staged[it.key()] = rmm::protect_secret(s);
             res.applied_keys.push_back(it.key());
@@ -477,7 +485,6 @@ PatchResult ConfigStore::patch(const nlohmann::json& updates) {
         if (def->requires_restart) res.restart_keys.push_back(it.key());
     }
 
-    // 2. Cross-field lockout prevention (ports must not collide; warn < crit)
     auto eff_int = [&](const std::string& k) -> int {
         if (auto it = staged.find(k); it != staged.end() && it->second.is_number()) return static_cast<int>(it->second.get<double>());
         return static_cast<int>(get_effective_locked(k).get<double>());

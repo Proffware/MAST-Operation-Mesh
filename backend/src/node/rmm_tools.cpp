@@ -24,10 +24,14 @@
 #include <windows.h>
 #else
 #include <arpa/inet.h>
+#include <csignal>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -58,7 +62,6 @@ ActionResult make_rmm_res(
 
 bool is_safe_identifier(const std::string& s, std::size_t max_len = 128) {
     if (s.empty() || s.size() > max_len) return false;
-    // Must start with alphanumeric (prevents leading '-', '/', '.' option/path injection)
     const unsigned char first = static_cast<unsigned char>(s.front());
     if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9'))) {
         return false;
@@ -97,8 +100,6 @@ std::string win_wide_to_utf8(const std::wstring& ws) {
     return out;
 }
 
-// Executes transparent plaintext PowerShell via stdin pipe directly (no cmd.exe,
-// no -EncodedCommand Base64 obfuscation, and no -ExecutionPolicy Bypass flags).
 TimedShellResult run_powershell_stdin(const std::string& script_utf8, int timeout_sec) {
     TimedShellResult res;
     timeout_sec = std::clamp(timeout_sec, 1, 600);
@@ -227,7 +228,6 @@ std::string reg_read_string(HKEY hkey, const wchar_t* val_name) {
         (type != REG_SZ && type != REG_EXPAND_SZ) || cb == 0 || cb > 8192) {
         return {};
     }
-    // Round up wchar_t count to prevent 1-byte heap overflow on odd-length REG_SZ values
     const std::size_t wchars = (static_cast<std::size_t>(cb) + sizeof(wchar_t) - 1) / sizeof(wchar_t);
     std::wstring buf(wchars, L'\0');
     DWORD out_cb = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
@@ -272,7 +272,6 @@ ActionResult handle_inventory_software(const nlohmann::json& params) {
     const int limit = std::clamp(params.value("limit", 150), 10, 500);
     const std::string filter = params.value("filter", "");
 #ifdef _WIN32
-    // Native Win32 Registry enumeration (zero PowerShell spawn, ~5ms)
     nlohmann::json arr = nlohmann::json::array();
     std::unordered_set<std::string> seen;
     collect_uninstall_reg(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", seen, arr, limit * 2);
@@ -525,9 +524,30 @@ ActionResult handle_patch_scan() {
 
 ActionResult handle_patch_install(const nlohmann::json& params) {
     const bool critical_only = params.value("critical_only", false);
+    std::vector<std::string> approved_kbs;
+    if (params.contains("approved_kbs") && params["approved_kbs"].is_array()) {
+        for (const auto& item : params["approved_kbs"]) {
+            if (!item.is_string()) continue;
+            const std::string kb = item.get<std::string>();
+            if (!rmm::is_safe_kb_id(kb) && !rmm::is_safe_package_id(kb)) {
+                return make_rmm_res("patch.install", false, 1,
+                    "Invalid KB/package identifier in approved_kbs", "",
+                    "Rejected unsafe identifier: " + kb, {}, true);
+            }
+            approved_kbs.push_back(to_lower_str(kb));
+        }
+    }
 #ifdef _WIN32
+    std::ostringstream approved_ps;
+    approved_ps << "@(";
+    for (std::size_t i = 0; i < approved_kbs.size(); ++i) {
+        if (i > 0) approved_ps << ",";
+        approved_ps << "'" << approved_kbs[i] << "'";
+    }
+    approved_ps << ")";
     std::ostringstream ps;
     ps << "$ErrorActionPreference='Stop';"
+       << "$approvedKbs = " << approved_ps.str() << ";"
        << "try {"
        << "  $s = New-Object -ComObject Microsoft.Update.Session;"
        << "  $sr = $s.CreateUpdateSearcher();"
@@ -538,6 +558,7 @@ ActionResult handle_patch_install(const nlohmann::json& params) {
        << (critical_only
             ? "    $sev = [string]$u.MsrcSeverity; if ($sev -ne 'Critical' -and $sev -ne 'Important') { continue };"
             : "")
+       << "    if ($approvedKbs.Count -gt 0) { $match = $false; foreach ($k in $u.KBArticleIDs) { if ($approvedKbs -contains ('kb' + [string]$k).ToLower()) { $match = $true } }; if (-not $match) { continue } };"
        << "    if (-not $u.EulaAccepted) { $u.AcceptEula() };"
        << "    [void]$toInstall.Add($u); $titles += [string]$u.Title;"
        << "  };"
@@ -628,35 +649,272 @@ ActionResult handle_patch_reboot_schedule(const nlohmann::json& params) {
         {{"mode", mode}, {"cancel", mode == "cancel"}, {"delay_sec", delay_sec}});
 }
 
+struct DirectArgvResult {
+    bool ok = false;
+    int exit_code = -1;
+    std::string stdout_text;
+    std::string stderr_text;
+    std::string error;
+};
+
+#ifdef _WIN32
+std::wstring win_utf8_to_wide(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+std::wstring quote_win_argv_item(const std::wstring& arg) {
+    if (arg.empty()) return L"\"\"";
+    if (arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
+    std::wstring out = L"\"";
+    std::size_t bs = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++bs;
+        } else if (ch == L'"') {
+            out.append(bs * 2 + 1, L'\\');
+            out.push_back(L'"');
+            bs = 0;
+        } else {
+            out.append(bs, L'\\');
+            out.push_back(ch);
+            bs = 0;
+        }
+    }
+    out.append(bs * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+DirectArgvResult run_direct_argv(const std::vector<std::string>& argv, int timeout_sec) {
+    DirectArgvResult res;
+    if (argv.empty()) {
+        res.error = "Empty argv";
+        return res;
+    }
+    timeout_sec = std::clamp(timeout_sec, 1, 600);
+
+    std::wstring cmdline;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0) cmdline.push_back(L' ');
+        cmdline += quote_win_argv_item(win_utf8_to_wide(argv[i]));
+    }
+
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE out_r = nullptr, out_w = nullptr;
+    HANDLE err_r = nullptr, err_w = nullptr;
+    if (!CreatePipe(&out_r, &out_w, &sa, 0) || !CreatePipe(&err_r, &err_w, &sa, 0)) {
+        if (out_r) CloseHandle(out_r);
+        if (out_w) CloseHandle(out_w);
+        if (err_r) CloseHandle(err_r);
+        if (err_w) CloseHandle(err_w);
+        res.error = "CreatePipe failed";
+        return res;
+    }
+    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    PROCESS_INFORMATION pi{};
+    const BOOL created = CreateProcessW(
+        nullptr,
+        cmdline.data(),
+        nullptr,
+        nullptr,
+        TRUE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+    if (!created) {
+        CloseHandle(out_r);
+        CloseHandle(err_r);
+        res.error = "CreateProcessW failed (error " + std::to_string(GetLastError()) + ")";
+        return res;
+    }
+
+    auto drain_pipe = [](HANDLE h, std::string& dst) {
+        char buf[4096];
+        DWORD avail = 0;
+        while (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+            DWORD n = 0;
+            const DWORD want = std::min<DWORD>(avail, sizeof(buf));
+            if (!ReadFile(h, buf, want, &n, nullptr) || n == 0) break;
+            if (dst.size() < 262144) dst.append(buf, n);
+        }
+    };
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
+    bool timed_out = false;
+    while (true) {
+        drain_pipe(out_r, res.stdout_text);
+        drain_pipe(err_r, res.stderr_text);
+        const DWORD w = WaitForSingleObject(pi.hProcess, 50);
+        if (w == WAIT_OBJECT_0) break;
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            TerminateProcess(pi.hProcess, 124);
+            WaitForSingleObject(pi.hProcess, 2000);
+            break;
+        }
+    }
+    drain_pipe(out_r, res.stdout_text);
+    drain_pipe(err_r, res.stderr_text);
+
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    res.exit_code = static_cast<int>(code);
+    res.ok = !timed_out && (code == 0);
+    if (timed_out) res.error = "Process timed out after " + std::to_string(timeout_sec) + "s";
+
+    CloseHandle(out_r);
+    CloseHandle(err_r);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return res;
+}
+#else
+DirectArgvResult run_direct_argv(const std::vector<std::string>& argv, int timeout_sec) {
+    DirectArgvResult res;
+    if (argv.empty()) {
+        res.error = "Empty argv";
+        return res;
+    }
+    timeout_sec = std::clamp(timeout_sec, 1, 600);
+
+    int out_p[2] = {-1, -1};
+    int err_p[2] = {-1, -1};
+    if (pipe(out_p) != 0 || pipe(err_p) != 0) {
+        if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
+        if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
+        res.error = "pipe() failed";
+        return res;
+    }
+
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(out_p[1], STDOUT_FILENO);
+        dup2(err_p[1], STDERR_FILENO);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        const int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+        std::vector<char*> cargv;
+        cargv.reserve(argv.size() + 1);
+        for (const auto& s : argv) cargv.push_back(const_cast<char*>(s.c_str()));
+        cargv.push_back(nullptr);
+        execvp(cargv[0], cargv.data());
+        _exit(127);
+    }
+
+    close(out_p[1]);
+    close(err_p[1]);
+    if (pid < 0) {
+        close(out_p[0]);
+        close(err_p[0]);
+        res.error = "fork() failed";
+        return res;
+    }
+
+    fcntl(out_p[0], F_SETFL, O_NONBLOCK);
+    fcntl(err_p[0], F_SETFL, O_NONBLOCK);
+
+    auto read_avail = [](int fd, std::string& dst, bool& open_flag) {
+        char buf[4096];
+        while (true) {
+            const ssize_t n = read(fd, buf, sizeof(buf));
+            if (n > 0) {
+                if (dst.size() < 262144) dst.append(buf, static_cast<std::size_t>(n));
+            } else if (n == 0) {
+                open_flag = false;
+                break;
+            } else {
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                open_flag = false;
+                break;
+            }
+        }
+    };
+
+    bool out_open = true;
+    bool err_open = true;
+    bool timed_out = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
+    while (out_open || err_open) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            timed_out = true;
+            kill(pid, SIGKILL);
+            break;
+        }
+        pollfd pfds[2]{};
+        int nfds = 0;
+        if (out_open) { pfds[nfds++] = pollfd{out_p[0], POLLIN, 0}; }
+        if (err_open) { pfds[nfds++] = pollfd{err_p[0], POLLIN, 0}; }
+        (void)poll(pfds, static_cast<nfds_t>(nfds), 100);
+        if (out_open) read_avail(out_p[0], res.stdout_text, out_open);
+        if (err_open) read_avail(err_p[0], res.stderr_text, err_open);
+    }
+    close(out_p[0]);
+    close(err_p[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(status)) res.exit_code = WEXITSTATUS(status);
+    else res.exit_code = timed_out ? 124 : 1;
+    res.ok = !timed_out && (res.exit_code == 0);
+    if (timed_out) res.error = "Process timed out after " + std::to_string(timeout_sec) + "s";
+    return res;
+}
+#endif
+
 ActionResult handle_software_pkg(const std::string& action, const nlohmann::json& params) {
     const std::string pkg = params.value("package", params.value("id", ""));
     const std::string manager = to_lower_str(params.value("manager", "auto"));
     if (pkg.empty() && action != "software.upgrade") {
         return make_rmm_res(action, false, 1, "Package name required", "", "Parameter 'package' is required", {}, true);
     }
-    if (!pkg.empty() && !is_safe_identifier(pkg, 128)) {
-        return make_rmm_res(action, false, 1, "Invalid package identifier", "", "Package ID contains disallowed characters", {}, true);
+    if (!pkg.empty() && !rmm::is_safe_package_id(pkg)) {
+        return make_rmm_res(action, false, 1, "Invalid package identifier", "", "Package ID failed strict allowlist regex", {}, true);
     }
     const std::string verb = (action == "software.install") ? "install"
         : (action == "software.uninstall") ? "uninstall" : "upgrade";
+    std::vector<std::string> argv;
 #ifdef _WIN32
-    std::string cmd;
     if (manager == "choco") {
-        cmd = "choco " + verb + " " + (pkg.empty() ? "all" : pkg) + " -y --no-progress";
+        argv = {"choco.exe", verb, pkg.empty() ? "all" : pkg, "-y", "--no-progress"};
+    } else if (verb == "install") {
+        argv = {"winget.exe", "install", "--id", pkg, "--exact", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements"};
+    } else if (verb == "uninstall") {
+        argv = {"winget.exe", "uninstall", "--id", pkg, "--exact", "--silent"};
+    } else if (pkg.empty()) {
+        argv = {"winget.exe", "upgrade", "--all", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements"};
     } else {
-        if (verb == "install") {
-            cmd = "winget install --id " + pkg + " --exact --silent --accept-package-agreements --accept-source-agreements";
-        } else if (verb == "uninstall") {
-            cmd = "winget uninstall --id " + pkg + " --exact --silent";
-        } else {
-            cmd = pkg.empty()
-                ? "winget upgrade --all --silent --accept-package-agreements --accept-source-agreements"
-                : ("winget upgrade --id " + pkg + " --exact --silent --accept-package-agreements --accept-source-agreements");
-        }
+        argv = {"winget.exe", "upgrade", "--id", pkg, "--exact", "--silent",
+                "--accept-package-agreements", "--accept-source-agreements"};
     }
-    auto sh = execute_timed_shell(cmd, "", 300);
+    const auto sh = run_direct_argv(argv, 300);
     bool pkg_ok = sh.ok;
-    // winget exit codes: -1978335189 (0x8A15002B no applicable update), -1978335135 (0x8A150061 already installed)
     if (!pkg_ok && manager != "choco" &&
         (sh.exit_code == -1978335189 || sh.exit_code == -1978335135 ||
          static_cast<unsigned int>(sh.exit_code) == 0x8A15002Bu ||
@@ -664,17 +922,25 @@ ActionResult handle_software_pkg(const std::string& action, const nlohmann::json
         pkg_ok = true;
     }
 #else
-    std::string cmd;
-    if (verb == "install") {
-        cmd = "DEBIAN_FRONTEND=noninteractive apt-get install -y -- " + shell_single_quote(pkg);
-    } else if (verb == "uninstall") {
-        cmd = "DEBIAN_FRONTEND=noninteractive apt-get remove -y -- " + shell_single_quote(pkg);
-    } else {
-        cmd = pkg.empty()
-            ? "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"
-            : ("DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -- " + shell_single_quote(pkg));
+    const bool has_apt = (access("/usr/bin/apt-get", X_OK) == 0 || access("/bin/apt-get", X_OK) == 0);
+    const bool has_dnf = (access("/usr/bin/dnf", X_OK) == 0 || access("/bin/dnf", X_OK) == 0);
+    const bool use_dnf = (manager == "dnf") || (!has_apt && has_dnf);
+    if (!use_dnf && !has_apt) {
+        return make_rmm_res(action, false, 127, "No supported package manager found", "",
+                            "Neither apt-get nor dnf is installed", {{"package", pkg}, {"verb", verb}});
     }
-    auto sh = execute_timed_shell(cmd, "", 300);
+    if (use_dnf) {
+        if (verb == "install") argv = {"dnf", "install", "-y", "--", pkg};
+        else if (verb == "uninstall") argv = {"dnf", "remove", "-y", "--", pkg};
+        else if (pkg.empty()) argv = {"dnf", "upgrade", "-y"};
+        else argv = {"dnf", "upgrade", "-y", "--", pkg};
+    } else {
+        if (verb == "install") argv = {"apt-get", "install", "-y", "--", pkg};
+        else if (verb == "uninstall") argv = {"apt-get", "remove", "-y", "--", pkg};
+        else if (pkg.empty()) argv = {"apt-get", "upgrade", "-y"};
+        else argv = {"apt-get", "install", "--only-upgrade", "-y", "--", pkg};
+    }
+    const auto sh = run_direct_argv(argv, 300);
     const bool pkg_ok = sh.ok;
 #endif
     return make_rmm_res(
@@ -884,8 +1150,6 @@ std::filesystem::path resolve_own_executable_path() {
 }
 
 ActionResult handle_agent_self_update(const nlohmann::json& params) {
-    // P0 Security Hardening:
-    // 1. NEVER accept signing_public_key_pem from incoming request params!
     if (params.contains("signing_public_key_pem") && !params["signing_public_key_pem"].is_null() &&
         (!params["signing_public_key_pem"].is_string() || !params["signing_public_key_pem"].get<std::string>().empty())) {
         return make_rmm_res("agent.self_update", false, 1,
@@ -893,7 +1157,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
             "signing_public_key_pem MUST be pinned locally on the node (--update-pubkey); request-supplied keys are forbidden",
             {{"verified", false}});
     }
-    // 2. NEVER accept caller-supplied target_binary_path (prevents arbitrary file overwrite on node)!
     if (params.contains("target_binary_path") && !params["target_binary_path"].is_null() &&
         (!params["target_binary_path"].is_string() || !params["target_binary_path"].get<std::string>().empty())) {
         return make_rmm_res("agent.self_update", false, 1,
@@ -910,7 +1173,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
         test_target_override = g_test_update_binary_override;
     }
 
-    // 3. Pin current_version, platform, and arch from compile-time node constants (NEVER trust params["current_version"]!)
     const std::string pinned_current_version = rmm::current_agent_version();
     const std::string pinned_platform = rmm::current_agent_platform();
     const std::string pinned_arch = rmm::current_agent_arch();
@@ -928,7 +1190,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
     std::string package_path = params.value("package_path", "");
     const bool apply_swap = params.value("apply_swap", false);
 
-    // P0 Fail-Closed V7.1 verification against node-pinned Ed25519 public key, version, platform, arch & expiry
     const auto vchk = rmm::verify_agent_update_manifest_v71(
         manifest, pinned_pubkey, pinned_current_version, pinned_platform, pinned_arch,
         0, !manifest.download_url.empty());
@@ -938,7 +1199,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
             {{"version", manifest.version}, {"verified", false}});
     }
 
-    // Optional HTTPS download if download_url provided without local package_path
     std::filesystem::path downloaded_tmp;
     if (package_path.empty() && !manifest.download_url.empty()) {
         const auto uv = rmm::validate_outbound_url(manifest.download_url, false, true);
@@ -967,7 +1227,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
                 "HTTPS download failed", "",
                 exceeded ? "Package exceeds 128 MB limit" : "HTTPS download returned non-200 or failed");
         }
-        // Stage directly into the target binary directory (not world-writable /tmp) to eliminate TOCTOU
         const std::filesystem::path dst_for_stage = !test_target_override.empty()
             ? test_target_override
             : resolve_own_executable_path();
@@ -995,7 +1254,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
                 "Expected " + manifest.sha256 + " but computed " + got_sha);
         }
 
-        // Atomic swap + backup/rollback strictly against pinned own executable (or explicit in-process test override)
         if (apply_swap || !test_target_override.empty()) {
             const std::filesystem::path dst = !test_target_override.empty()
                 ? test_target_override
@@ -1006,7 +1264,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
             const auto bak = std::filesystem::path(dst.string() + ".bak");
             const auto staged = std::filesystem::path(dst.string() + ".new");
             std::error_code ec;
-            // Write verified in-memory bytes directly to staged path (eliminates TOCTOU re-read & source mode propagation)
             if (!crypto::write_private_key_file_restricted(staged, oss.str())) {
                 return make_rmm_res("agent.self_update", false, 1, "Failed to stage verified binary", "", "Restricted staging write failed");
             }
@@ -1026,7 +1283,6 @@ ActionResult handle_agent_self_update(const nlohmann::json& params) {
             ec.clear();
             std::filesystem::rename(staged, dst, ec);
             if (ec) {
-                // Automatic rollback to .bak
                 std::error_code rb_ec;
                 if (had_old) std::filesystem::rename(bak, dst, rb_ec);
                 std::filesystem::remove(staged, rb_ec);

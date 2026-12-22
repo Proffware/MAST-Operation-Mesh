@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -76,7 +77,6 @@ struct ComplianceResult {
     nlohmann::json to_json() const;
 };
 
-// Tool registry & policy engine helpers
 struct ReadOnlyCommandSpec {
     bool allowed = false;
     std::vector<std::string> argv;          // shell-free executable + arguments (never passed to cmd/bash/powershell)
@@ -96,7 +96,6 @@ std::string truncate_command_output(const std::string& raw, std::size_t max_byte
 bool policy_requires_approval(const std::string& policy_mode, const std::string& action,
                               const nlohmann::json& params = nlohmann::json::object());
 
-// Stage 1 — Unbypassable Central Policy Gate, Approval Verification & Prompt-Injection Defense
 enum class PolicyDecision {
     Allow = 0,
     AllowWithCountdown = 1,
@@ -117,25 +116,18 @@ struct PolicyVerdict {
     nlohmann::json to_json() const;
 };
 
-// Server-side strictest-wins policy resolution: strict > hybrid > autonomous.
-// Client/caller can NEVER loosen node_group_policy.
-// Autonomous is ONLY permitted when actor_role == "admin" AND node_group_policy == "autonomous".
 std::string resolve_effective_policy(const std::string& node_group_policy,
                                      const std::string& requested_mode,
                                      const std::string& actor_role = "technician");
 
-// Detects destructive commands/scripts (shutdown, reboot, deletion, disk wipe, etc.)
 bool command_is_destructive(const std::string& command_text);
 
-// Canonical SHA-256 hash binding an approval strictly to (node_id, action, params).
 std::string compute_action_params_hash(const std::string& node_id,
                                        const std::string& action,
                                        const nlohmann::json& params);
 
-// Strips Markdown/HTML exfiltration vectors (external images, raw <img/<script/<iframe, javascript: links)
 std::string sanitize_ai_markdown_exfiltration(const std::string& markdown);
 
-// Single-use, parameter-hash-bound, expirable approval token record
 struct ApprovalRecord {
     std::string action_id;
     std::string node_id;
@@ -159,7 +151,6 @@ ApprovalCheckResult verify_and_consume_approval(
     const std::string& approver_role,
     std::int64_t now_epoch);
 
-// Single authoritative policy gate evaluated before EVERY action execution.
 PolicyVerdict enforce_policy(
     const std::string& node,
     const std::string& action,
@@ -172,11 +163,8 @@ PolicyVerdict enforce_policy(
     const std::string& approver = "",
     bool untrusted_origin = false);
 
-// Strong password policy (>=12 chars, <=128 chars, at least 1 ASCII letter + 1 digit).
 bool validate_strong_password(const std::string& password, std::string& error_out);
 
-// Compile-time unbypassable execution gate:
-// `execute_action_unchecked_` is strictly PRIVATE; callers can ONLY enter through `execute_action(...)`.
 template <typename ExecResult>
 class ActionExecutionGate {
 public:
@@ -218,8 +206,6 @@ public:
     ActionExecutionGate(const ActionExecutionGate&) = delete;
     ActionExecutionGate& operator=(const ActionExecutionGate&) = delete;
 
-    // Single public entry point: ALWAYS enforces policy, audits denied/pending/executed outcomes,
-    // and only invokes private `execute_action_unchecked_` on Allow / AllowWithCountdown.
     Outcome execute_action(const Request& req) {
         Outcome out;
         out.verdict = enforce_policy(
@@ -276,14 +262,12 @@ private:
     AuditFn audit_fn_;
 };
 
-// RBAC helpers
 std::optional<RbacRole> parse_rbac_role(const std::string& role_str);
 std::string rbac_role_to_string(RbacRole role);
 bool role_can_execute_action(RbacRole role, const std::string& action,
                              const nlohmann::json& params = nlohmann::json::object());
 bool role_has_capability(RbacRole role, const std::string& capability);
 
-// Append-only tamper-evident audit hash chain
 std::string compute_audit_chain_hash(
     std::int64_t seq_id,
     const std::string& created_at,
@@ -295,7 +279,6 @@ std::string compute_audit_chain_hash(
     const std::string& status,
     const std::string& prev_hash);
 
-// Predictive maintenance & anomaly detection
 PredictiveHealthReport evaluate_predictive_health(
     const std::vector<TelemetrySample>& samples,
     double current_disk_pct,
@@ -304,15 +287,12 @@ PredictiveHealthReport evaluate_predictive_health(
     double current_gpu_temp_c,
     bool smart_healthy = true);
 
-// Compliance evaluation (KVKK, ISO 27001, SOC 2) from collected host + master evidence
 nlohmann::json evaluate_compliance_frameworks(const nlohmann::json& evidence);
 
-// Competitor RMM CSV/JSON device inventory parser (NinjaOne, Atera, Datto, ConnectWise, N-able)
 std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
     const std::string& raw_payload,
     const std::string& source_hint = "auto");
 
-// Zero-dependency SNMP v2c BER codec for network device monitoring
 bool parse_snmp_oid(const std::string& oid_str, std::vector<std::uint32_t>& out_arcs);
 std::vector<std::uint8_t> encode_snmp_v2c_get(
     const std::string& community,
@@ -329,7 +309,6 @@ struct SnmpDecodedValue {
 };
 SnmpDecodedValue decode_snmp_v2c_response(const std::vector<std::uint8_t>& packet);
 
-// Stage 4 + DPAPI DR Plan: Secret protection at rest + cross-machine portable backup (bkp_v1:)
 bool is_secret_protected(const std::string& stored);
 std::string protect_secret(const std::string& plaintext);
 std::optional<std::string> unprotect_secret(const std::string& stored);
@@ -351,7 +330,6 @@ std::optional<std::string> restore_portable_secret_bkp_v1(
     const std::string& passphrase,
     const std::string& aad);
 
-// Scheduled Job Pre-Approval (Rev 3): canonical node-set hash & binding hash
 std::string compute_member_set_hash(const std::vector<std::string>& node_ids);
 std::string compute_job_preapproval_binding_hash(
     std::int64_t job_id,
@@ -366,7 +344,6 @@ std::string compute_job_preapproval_binding_hash(
     const std::string& risk_str,
     int interval_minutes);
 
-// Stage 4: Outbound URL SSRF protection (blocks loopback, RFC1918, link-local/metadata, non-HTTPS)
 struct UrlValidationResult {
     bool allowed = false;
     std::string error;
@@ -380,7 +357,6 @@ UrlValidationResult validate_outbound_url(
     bool allow_local_http = false,
     bool resolve_dns = true);
 
-// Stage 4 + P0 Hardening: Fail-closed signed agent update manifest V7.1 & SemVer anti-downgrade
 int compare_semver(const std::string& a, const std::string& b);
 std::string current_agent_platform();
 std::string current_agent_arch();
@@ -410,8 +386,6 @@ struct AgentUpdateVerifyResult {
     std::string error;
 };
 
-// V7.1 canonical manifest verifier binding product_id, version, platform, arch, sha256, and expiry (<=180d).
-// Caller MUST supply pinned_public_key_pem from a node-local trust anchor (NEVER from RPC params).
 AgentUpdateVerifyResult verify_agent_update_manifest_v71(
     const AgentUpdateManifestV71& manifest,
     const std::string& pinned_public_key_pem,
@@ -430,15 +404,12 @@ AgentUpdateVerifyResult verify_agent_update_manifest(
     const std::string& download_url = "",
     bool resolve_dns = false);
 
-// Stage 5: Alert routing, quiet hours, and patch maintenance window helpers
 bool severity_meets_minimum(const std::string& event_sev, const std::string& min_sev);
 bool is_in_quiet_hours(int utc_hour, int quiet_start, int quiet_end);
 bool matches_patch_schedule(const std::string& schedule, int utc_wday, int utc_hour);
 
-// Stage 7: Sensitive data masking for operational logs (API keys, Bearer tokens, passwords, bot tokens)
 std::string mask_sensitive_log_text(const std::string& input);
 
-// Native SMTP / SMTPS / STARTTLS email notification client (OpenSSL, zero external deps)
 struct SmtpConfig {
     std::string host;
     int port = 587;
@@ -463,11 +434,41 @@ std::pair<bool, std::string> send_smtp_email(
     const std::string& subject,
     const std::string& body_text);
 
-// RFC 6238 TOTP (HMAC-SHA1) helper for Documentation Credential Vault
 std::optional<std::string> generate_totp_sha1(
     const std::string& base32_secret,
     std::int64_t now_epoch = 0,
     int step_sec = 30,
     int digits = 6);
+
+std::string generate_totp_secret_base32(std::size_t num_bytes = 20);
+bool verify_totp_sha1(
+    const std::string& base32_secret,
+    const std::string& supplied_code,
+    std::int64_t now_epoch,
+    int skew_steps,
+    std::int64_t last_accepted_step,
+    std::int64_t* out_matched_step = nullptr,
+    int step_sec = 30,
+    int digits = 6);
+
+bool is_safe_kb_id(const std::string& kb);
+bool is_safe_package_id(const std::string& pkg);
+
+std::string sanitize_csv_cell(const std::string& cell);
+std::string escape_html(const std::string& input);
+std::string render_summary_report_html(const nlohmann::json& report);
+
+std::string compute_webhook_hmac_sha256(
+    const std::string& secret,
+    const std::string& timestamp,
+    const std::string& body);
+std::string render_notification_template(
+    const std::string& tmpl,
+    const std::map<std::string, std::string>& vars);
+UrlValidationResult validate_outbound_url_with_allowlist(
+    const std::string& url,
+    bool allow_local_http,
+    bool resolve_dns,
+    const std::vector<std::string>& allow_private_cidrs);
 
 } // namespace mass::rmm

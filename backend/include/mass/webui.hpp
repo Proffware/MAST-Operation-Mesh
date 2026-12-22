@@ -36,7 +36,9 @@ struct WebUiConfig {
 struct WebUiCallbacks {
     std::function<nlohmann::json(const WebUiIdentity&)> list_nodes;
     std::function<std::pair<int, nlohmann::json>(const std::string&)> delete_node;
-    std::function<std::pair<int, nlohmann::json>(int)> create_node_join_token;
+    std::function<std::pair<int, nlohmann::json>(const nlohmann::json&, const WebUiIdentity&)> create_node_join_token;
+    std::function<nlohmann::json(const WebUiIdentity&)> list_node_join_tokens;
+    std::function<std::pair<int, nlohmann::json>(const std::string&, const WebUiIdentity&)> revoke_node_join_token;
     std::function<nlohmann::json()> list_mesh_models;
     std::function<std::pair<int, nlohmann::json>(const nlohmann::json&, const WebUiIdentity&)> run_mesh_query;
     std::function<nlohmann::json(const std::string&)> get_session_memory;
@@ -55,6 +57,8 @@ struct WebUiCallbacks {
     std::function<std::pair<int, nlohmann::json>(const std::string&, const WebUiIdentity&)> get_node_monitors;
     std::function<std::pair<int, nlohmann::json>(const std::string&, int, int, const WebUiIdentity&)> get_node_screenshot;
     std::function<void(const httplib::Request&, httplib::Response&, const WebUiIdentity&)> stream_node_desktop;
+    std::function<void(const httplib::Request&, httplib::Response&, const WebUiIdentity&)> stream_node_desktop_tiles;
+    std::function<std::pair<int, nlohmann::json>(const nlohmann::json&, const WebUiIdentity&)> desktop_clipboard;
     std::function<std::pair<int, nlohmann::json>(const nlohmann::json&, const WebUiIdentity&)> send_desktop_input;
     std::function<std::pair<int, nlohmann::json>(const nlohmann::json&, const WebUiIdentity&)> list_files;
     std::function<void(const httplib::Request&, httplib::Response&, const WebUiIdentity&)> download_file;
@@ -77,6 +81,10 @@ struct WebUiCallbacks {
     std::function<void(const std::string&, const std::string&)> on_auth_audit;
     std::function<std::optional<WebUiIdentity>(const std::string&, const std::string&)> authenticate_rbac_user;
     std::function<std::optional<WebUiIdentity>(const std::string&)> authenticate_api_key;
+    std::function<nlohmann::json(const std::string& username)> get_user_mfa;
+    std::function<bool(const std::string& username, bool enabled, const std::string& secret_enc, const std::string& recovery_codes_json)> set_user_mfa;
+    std::function<bool(const std::string& username, std::int64_t step)> update_user_totp_last_step;
+    std::function<nlohmann::json()> get_oidc_public_status;
     std::function<std::pair<int, nlohmann::json>(
         const std::string& method,
         const std::string& subpath,
@@ -89,8 +97,6 @@ std::string hash_password_pbkdf2(const std::string& password);
 bool verify_password_pbkdf2(const std::string& password, const std::string& encoded);
 bool validate_strong_password(const std::string& password, std::string& error_out);
 
-// Runs the security-hardened Master WebUI server until `stop_flag` becomes true.
-// Binds to localhost HTTP by default; automatically upgrades to TLS 1.3 if bound off-localhost.
 void run_master_webui_server(
     const WebUiConfig& cfg,
     const WebUiCallbacks& callbacks,

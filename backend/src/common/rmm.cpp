@@ -179,7 +179,6 @@ nlohmann::json ComplianceResult::to_json() const {
 
 const std::vector<ToolSpec>& all_tool_specs() {
     static const std::vector<ToolSpec> kSpecs = {
-        // Read-only observation & telemetry
         {"files.list",          ToolRisk::ReadOnly,    true,  30,  RbacRole::ReadOnly,   "files",      "List files in directory"},
         {"files.read",          ToolRisk::ReadOnly,    true,  30,  RbacRole::Technician, "files",      "Read text file content"},
         {"files.search",        ToolRisk::ReadOnly,    true,  60,  RbacRole::Technician, "files",      "Search filenames or content"},
@@ -204,7 +203,6 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"web.fetch",           ToolRisk::ReadOnly,    true,  30,  RbacRole::Technician, "network",    "Fetch HTTP response body"},
         {"web.read_html",       ToolRisk::ReadOnly,    true,  30,  RbacRole::Technician, "network",    "Read text from HTML page"},
 
-        // New V7 RMM Read-Only tools
         {"inventory.software",        ToolRisk::ReadOnly, true,  60,  RbacRole::ReadOnly,   "inventory",  "Collect installed software inventory"},
         {"inventory.hardware",        ToolRisk::ReadOnly, true,  60,  RbacRole::ReadOnly,   "inventory",  "Collect hardware, BIOS, RAM, and SMART health"},
         {"monitoring.event_logs",     ToolRisk::ReadOnly, true,  45,  RbacRole::ReadOnly,   "monitoring", "Read OS system and application error logs"},
@@ -216,7 +214,6 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"network.snmp_get",          ToolRisk::ReadOnly, true,  30,  RbacRole::Technician, "network",    "Query network device OID via SNMP v2c"},
         {"compliance.audit",          ToolRisk::ReadOnly, true,  90,  RbacRole::ReadOnly,   "compliance", "Run KVKK, ISO 27001, and SOC 2 posture audit"},
 
-        // Mutating tools
         {"files.write",               ToolRisk::Mutating, false, 45,  RbacRole::Technician, "files",      "Create or overwrite file"},
         {"files.edit",                ToolRisk::Mutating, true,  45,  RbacRole::Technician, "files",      "Edit file in place"},
         {"files.mkdir",               ToolRisk::Mutating, true,  20,  RbacRole::Technician, "files",      "Create directory"},
@@ -241,7 +238,6 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"software.upgrade",          ToolRisk::Mutating, false, 300, RbacRole::Technician, "software",   "Upgrade package via winget/choco/apt"},
         {"agent.self_update",         ToolRisk::Mutating, true,  180, RbacRole::Admin,      "agent",      "Verify Ed25519 signature and stage agent update"},
 
-        // Destructive tools (always require explicit confirmation in Hybrid/Strict)
         {"files.delete",              ToolRisk::Destructive, false, 30, RbacRole::Technician, "files",    "Delete file or directory"},
         {"process.kill",              ToolRisk::Destructive, false, 20, RbacRole::Technician, "process",  "Terminate running process"},
         {"power.control",             ToolRisk::Destructive, true,  30, RbacRole::Technician, "power",    "Shutdown, restart, sleep, lock, or cancel power state"},
@@ -249,7 +245,6 @@ const std::vector<ToolSpec>& all_tool_specs() {
         {"software.uninstall",        ToolRisk::Destructive, false, 300, RbacRole::Admin,     "software", "Uninstall package via winget/choco/apt"},
         {"wol.wake",                  ToolRisk::Mutating,    true,  15, RbacRole::Technician, "power",    "Send Wake-on-LAN magic packet"},
 
-        // Master-local WebUI & RMM Management tools (AI can manage tickets, alerts, docs, maintenance, settings & UI)
         {"rmm.tickets_list",          ToolRisk::ReadOnly,    true,  20, RbacRole::ReadOnly,   "tickets",     "List RMM support tickets"},
         {"rmm.ticket_create",         ToolRisk::Mutating,    true,  20, RbacRole::Technician, "tickets",     "Create a new RMM support ticket"},
         {"rmm.ticket_update",         ToolRisk::Mutating,    true,  20, RbacRole::Technician, "tickets",     "Update ticket status, assignee, or add comment"},
@@ -332,7 +327,6 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         return spec;
     }
 
-    // 1. Control chars, newlines, shell metacharacters, quotes, PowerShell (), @(), {}, $, backtick
     for (unsigned char ch : cmd) {
         if (ch < 0x20 || ch == 0x7F) {
             spec.reject_reason = "Control characters or multi-line scripts rejected";
@@ -351,7 +345,6 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         return spec;
     }
 
-    // 2. Tokenize cleanly on ASCII spaces (quotes/escapes already rejected above)
     std::istringstream iss(cmd);
     std::vector<std::string> raw_toks;
     std::vector<std::string> low_toks;
@@ -369,7 +362,6 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         return spec;
     }
 
-    // Reject path-qualified binaries (e.g. /tmp/hostname or ./sc) to avoid hijacked binaries
     if (raw_toks[0].find('/') != std::string::npos || raw_toks[0].find(':') != std::string::npos) {
         spec.reject_reason = "Path-qualified executables rejected from auto-read-only allowlist";
         return spec;
@@ -380,7 +372,6 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         bin.resize(bin.size() - 4);
     }
 
-    // 3. Explicitly reject shells, interpreters, PowerShell cmdlets & aliases
     if (is_in_list(bin, {
             "powershell", "pwsh", "cmd", "bash", "sh", "zsh", "dash", "ksh", "csh",
             "python", "python3", "perl", "ruby", "node", "wscript", "cscript", "mshta",
@@ -391,16 +382,12 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         return spec;
     }
 
-    // 4. Explicitly reject git (core.fsmonitor / diff.external / textconv execution risk)
     if (bin == "git") {
         spec.reject_reason = "git removed from read-only allowlist (config/hook code execution risk)";
         return spec;
     }
 
-    // 5. Reject remote-host flags & targets on EVERY command
     for (std::size_t i = 1; i < low_toks.size(); ++i) {
-        // Note: `df -h` / `free -h` use lowercase `-h` for human-readable, NOT `--host`;
-        // `systemctl -H` is uppercase `-H` in raw_toks. Handle `-H` (remote host) vs `-h` (human-readable) carefully!
         if (raw_toks[i] == "-H") {
             spec.reject_reason = "Remote host flag (-H) rejected";
             return spec;
@@ -411,7 +398,6 @@ ReadOnlyCommandSpec parse_read_only_allowlisted_command(const std::string& raw_c
         }
     }
 
-    // 6. Strict per-command flag allowlist (shell-free native binaries only)
     bool flags_ok = false;
     if (bin == "hostname") {
         flags_ok = (low_toks.size() == 1);
@@ -533,7 +519,6 @@ bool command_is_read_only_allowlisted(const std::string& raw_cmd) {
 }
 
 ToolSpec get_tool_spec(const std::string& action, const nlohmann::json& params) {
-    // Dynamic risk refinement for dual-mode tools
     if (action == "monitoring.service_control" && params.is_object()) {
         const std::string op = to_lower_ascii(params.value("operation", "status"));
         if (op == "status" || op == "list") {
@@ -558,8 +543,6 @@ ToolSpec get_tool_spec(const std::string& action, const nlohmann::json& params) 
         if (sc_risk == "mutating") {
             return {"shell.exec", ToolRisk::Mutating, false, 90, RbacRole::Technician, "shell", "Execute mutating shell command or script"};
         }
-        // Only commands strictly matching the shell-free read-only argv allowlist classify as ReadOnly.
-        // Freeform commands & scripts claiming script_risk=read_only outside the allowlist ALWAYS stay Mutating (approval required in Hybrid/Strict).
         if (command_is_read_only_allowlisted(cmd)) {
             return {"shell.exec", ToolRisk::ReadOnly, true, 15, RbacRole::Technician, "shell", "Execute allowlisted shell-free read-only command"};
         }
@@ -593,7 +576,6 @@ bool policy_requires_approval(const std::string& policy_mode, const std::string&
     const auto spec = get_tool_spec(action, params);
     if (pm == "strict" || pm == "restricted") return true;
     if (pm == "autonomous" || pm == "automatic" || pm == "full_access") return false;
-    // Default / "hybrid": read-only auto-executes, mutating & destructive require approval
     return spec.risk != ToolRisk::ReadOnly;
 }
 
@@ -625,7 +607,6 @@ int policy_strictness_rank(const std::string& mode, std::string& normalized) {
     if (m == "strict" || m == "restricted") { normalized = "strict"; return 3; }
     if (m == "hybrid") { normalized = "hybrid"; return 2; }
     if (m == "autonomous" || m == "automatic" || m == "full_access") { normalized = "autonomous"; return 1; }
-    // Unknown mode fails closed to strict
     normalized = "strict";
     return 3;
 }
@@ -643,11 +624,9 @@ std::string resolve_effective_policy(const std::string& node_group_policy,
     if (!trim_ascii(requested_mode).empty()) {
         std::string req_norm;
         const int req_rank = policy_strictness_rank(requested_mode, req_norm);
-        // Strictest wins: caller can tighten, NEVER loosen the node's group policy.
         effective = (gp_rank >= req_rank) ? gp_norm : req_norm;
     }
 
-    // Autonomous mode is ONLY permitted for Admin role (when node group policy ALSO permits autonomous).
     const auto parsed_role = parse_rbac_role(actor_role);
     if (effective == "autonomous" && (!parsed_role || *parsed_role != RbacRole::Admin)) {
         effective = "hybrid";
@@ -683,7 +662,6 @@ std::string sanitize_ai_markdown_exfiltration(const std::string& markdown) {
     std::string out;
     out.reserve(markdown.size());
 
-    // Pass 1: Neutralize Markdown images ![alt](url) that point to http/https/protocol-relative/data URLs
     std::size_t i = 0;
     const std::size_t n = markdown.size();
     while (i < n) {
@@ -708,7 +686,6 @@ std::string sanitize_ai_markdown_exfiltration(const std::string& markdown) {
                 }
             }
         }
-        // Neutralize javascript: / data: Markdown links [label](javascript:...)
         if (markdown[i] == '[') {
             const std::size_t close_br = markdown.find(']', i + 1);
             if (close_br != std::string::npos && close_br + 1 < n && markdown[close_br + 1] == '(') {
@@ -729,7 +706,6 @@ std::string sanitize_ai_markdown_exfiltration(const std::string& markdown) {
                 }
             }
         }
-        // Pass 2 inline: Neutralize dangerous raw HTML tags
         if (markdown[i] == '<' && i + 1 < n) {
             std::size_t tstart = i + 1;
             if (markdown[tstart] == '/') ++tstart;
@@ -825,7 +801,6 @@ PolicyVerdict enforce_policy(
     v.risk = spec.risk;
     v.effective_policy = resolve_effective_policy(node_group_policy, requested_mode, actor_role);
 
-    // For allowlisted read-only shell.exec, lock execution to shell-free argv + hard timeout & output caps
     if (action == "shell.exec" && spec.risk == ToolRisk::ReadOnly) {
         const auto ro = parse_read_only_allowlisted_command(v.effective_params.value("command", ""));
         if (ro.allowed) {
@@ -839,7 +814,6 @@ PolicyVerdict enforce_policy(
         }
     }
 
-    // 1. RBAC always runs first (ReadOnly / ClientPortal cannot run mutating/destructive actions)
     const auto parsed_role = parse_rbac_role(actor_role);
     if (!parsed_role) {
         v.decision = PolicyDecision::Denied;
@@ -853,7 +827,6 @@ PolicyVerdict enforce_policy(
         return v;
     }
 
-    // 2. Verified human approval execution (after RBAC verification of approver)
     if (to_lower_ascii(source) == "approved" && !trim_ascii(approver).empty()) {
         if (!role_has_capability(*parsed_role, "approve_actions")) {
             v.decision = PolicyDecision::Denied;
@@ -865,8 +838,6 @@ PolicyVerdict enforce_policy(
         return v;
     }
 
-    // 2.5 Defensive abort: cancelling an active scheduled shutdown/reboot is immediately permitted
-    // for Technician/Admin (RBAC already checked above; ReadOnly/ClientPortal already Denied!)
     if (!untrusted_origin &&
         ((action == "power.control" && to_lower_ascii(v.effective_params.value("mode", "")) == "cancel") ||
          (action == "patch.reboot_schedule" && v.effective_params.value("cancel", false)))) {
@@ -875,8 +846,6 @@ PolicyVerdict enforce_policy(
         return v;
     }
 
-    // 3. Prompt-Injection Defense: any tool call triggered after observing untrusted tool output
-    // (files, event logs, process names, web content) MUST ALWAYS pause for human approval!
     if (untrusted_origin || to_lower_ascii(source) == "chat_react") {
         v.untrusted_origin = true;
         v.decision = PolicyDecision::PendingApproval;
@@ -885,7 +854,6 @@ PolicyVerdict enforce_policy(
         return v;
     }
 
-    // 4. Policy mode enforcement (Strict / Hybrid / Autonomous)
     if (v.effective_policy == "strict") {
         v.decision = PolicyDecision::PendingApproval;
         v.reason = "Strict policy requires explicit approval for '" + action + "' (source=" + source + ")";
@@ -904,8 +872,6 @@ PolicyVerdict enforce_policy(
         return v;
     }
 
-    // 5. Autonomous mode (only reachable when Admin + node group policy == autonomous + untainted).
-    // Destructive actions STILL enforce a cancelable countdown window (default 15 seconds).
     if (spec.risk == ToolRisk::Destructive) {
         constexpr int kDefaultCountdownSec = 15;
         v.decision = PolicyDecision::AllowWithCountdown;
@@ -979,8 +945,6 @@ bool role_has_capability(RbacRole role, const std::string& capability) {
         cap == "manage_tickets" || cap == "run_scripts" || cap == "run_patches") {
         return role == RbacRole::Technician;
     }
-    // Admin-only capabilities: manage_rbac, manage_policies, manage_tenants, manage_integrations,
-    // manage_api_keys, manage_plugins, manage_agent_releases, import_rmm, delete_nodes
     return false;
 }
 
@@ -1009,7 +973,6 @@ PredictiveHealthReport evaluate_predictive_health(
     bool smart_healthy) {
     PredictiveHealthReport r;
 
-    // Stage 5: Enforce minimum baseline (>= 6 samples spanning >= 30 minutes) before computing predictive slopes/scores
     const std::int64_t span_sec = (samples.size() >= 2)
         ? (samples.back().timestamp_epoch - samples.front().timestamp_epoch)
         : 0;
@@ -1062,7 +1025,6 @@ PredictiveHealthReport evaluate_predictive_health(
     }
 
     {
-        // Linear regression for disk fill rate (% per day) and RAM slope (% per hour)
         const double t0 = static_cast<double>(samples.front().timestamp_epoch);
         double sum_x = 0.0, sum_xx = 0.0;
         double sum_d = 0.0, sum_xd = 0.0;
@@ -1103,7 +1065,6 @@ PredictiveHealthReport evaluate_predictive_health(
             }
         }
 
-        // CPU anomaly detection via Z-score on historical baseline
         const double cpu_mean = cpu_sum / n;
         double var_sum = 0.0;
         for (const auto& s : samples) {
@@ -1199,7 +1160,6 @@ std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
     const std::string& raw_payload,
     const std::string& source_hint) {
     std::vector<ImportedRmmDevice> out;
-    // Stage 4 parser hardening: cap payload size (2 MB) and row count (5000)
     constexpr std::size_t kMaxImportBytes = 2 * 1024 * 1024;
     constexpr std::size_t kMaxImportRows = 5000;
     if (raw_payload.size() > kMaxImportBytes) return out;
@@ -1207,7 +1167,6 @@ std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
     if (trimmed.empty()) return out;
 
     auto sanitize_field = [](std::string v, std::size_t max_len = 128) -> std::string {
-        // Strip HTML/script tags and control characters to prevent stored XSS & CSV formula injection
         std::string cleaned;
         cleaned.reserve(std::min(v.size(), max_len));
         bool in_tag = false;
@@ -1226,7 +1185,6 @@ std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
         return trim_ascii(cleaned);
     };
 
-    // 1. JSON array or object export
     if (trimmed.front() == '[' || trimmed.front() == '{') {
         const auto j = nlohmann::json::parse(trimmed, nullptr, false);
         nlohmann::json arr = nlohmann::json::array();
@@ -1267,7 +1225,6 @@ std::vector<ImportedRmmDevice> parse_competitor_rmm_export(
         return out;
     }
 
-    // 2. CSV export (generic + legacy RMM export schemas)
     std::istringstream iss(trimmed);
     std::string header_line;
     if (!std::getline(iss, header_line)) return out;
@@ -1398,8 +1355,6 @@ std::vector<std::uint8_t> encode_snmp_v2c_get(
     return ber_tlv(0x30, msg_inner);
 }
 
-// SECURITY NOTE: SNMP v2c transmits community strings in plaintext over UDP/161.
-// Use only on trusted management VLANs with read-only communities until SNMPv3 (USM authPriv) is added.
 SnmpDecodedValue decode_snmp_v2c_response(const std::vector<std::uint8_t>& pkt) {
     SnmpDecodedValue out;
     if (pkt.empty() || pkt.size() > 65535) {
@@ -1508,7 +1463,6 @@ SnmpDecodedValue decode_snmp_v2c_response(const std::vector<std::uint8_t>& pkt) 
     return out;
 }
 
-// ==================== STAGE 4: DPAPI / SECRET PROTECTION AT REST ====================
 
 bool is_secret_protected(const std::string& stored) {
     return stored.rfind("dpapi_v2:", 0) == 0 || stored.rfind("dpapi_v1:", 0) == 0 || stored.rfind("aesgcm_v1:", 0) == 0;
@@ -1613,7 +1567,6 @@ std::string protect_secret(const std::string& plaintext) {
 std::optional<std::string> unprotect_secret(const std::string& stored) {
     if (stored.empty()) return std::string{};
     if (!is_secret_protected(stored)) {
-        // Legacy plaintext row before migration
         return stored;
     }
 #ifdef _WIN32
@@ -1849,18 +1802,15 @@ std::string compute_job_preapproval_binding_hash(
     return crypto::sha256_hex(canonical);
 }
 
-// ==================== STAGE 4: SSRF URL VALIDATION ====================
 
 namespace {
 
 bool is_ipv4_blocked(std::uint32_t ip_host_order, bool allow_local_http) {
     const std::uint8_t a = static_cast<std::uint8_t>((ip_host_order >> 24) & 0xFF);
     const std::uint8_t b = static_cast<std::uint8_t>((ip_host_order >> 16) & 0xFF);
-    // ALWAYS block cloud metadata / link-local (169.254.0.0/16), 0.0.0.0/8, multicast & reserved
     if (a == 169 && b == 254) return true;
     if (a == 0 || a >= 224) return true;
     if (allow_local_http) return false;
-    // Block loopback (127/8), RFC1918 (10/8, 172.16/12, 192.168/16), CGNAT (100.64/10)
     if (a == 127) return true;
     if (a == 10) return true;
     if (a == 172 && (b >= 16 && b <= 31)) return true;
@@ -1870,11 +1820,9 @@ bool is_ipv4_blocked(std::uint32_t ip_host_order, bool allow_local_http) {
 }
 
 bool is_ipv6_blocked(const unsigned char addr[16], bool allow_local_http) {
-    // Unspecified (::)
     bool all_zero = true;
     for (int i = 0; i < 16; ++i) if (addr[i] != 0) all_zero = false;
     if (all_zero) return true;
-    // IPv4-mapped IPv6 ::ffff:a.b.c.d
     bool is_v4_mapped = true;
     for (int i = 0; i < 10; ++i) if (addr[i] != 0) is_v4_mapped = false;
     if (is_v4_mapped && addr[10] == 0xFF && addr[11] == 0xFF) {
@@ -1884,17 +1832,13 @@ bool is_ipv6_blocked(const unsigned char addr[16], bool allow_local_http) {
                                  static_cast<std::uint32_t>(addr[15]);
         return is_ipv4_blocked(v4, allow_local_http);
     }
-    // Multicast ff00::/8 & Link-local fe80::/10 ALWAYS blocked
     if (addr[0] == 0xFF) return true;
     if (addr[0] == 0xFE && (addr[1] & 0xC0) == 0x80) return true;
     if (allow_local_http) return false;
-    // Loopback ::1
     bool is_loopback = (addr[15] == 1);
     for (int i = 0; i < 15; ++i) if (addr[i] != 0) is_loopback = false;
     if (is_loopback) return true;
-    // Unique-local fc00::/7
     if ((addr[0] & 0xFE) == 0xFC) return true;
-    // NAT64 well-known prefix 64:ff9b::/96
     if (addr[0] == 0x00 && addr[1] == 0x64 && addr[2] == 0xFF && addr[3] == 0x9B) return true;
     return false;
 }
@@ -2000,7 +1944,6 @@ UrlValidationResult validate_outbound_url(
         }
     }
 
-    // Literal IP check first
     in_addr v4{};
     if (inet_pton(AF_INET, host.c_str(), &v4) == 1) {
         if (is_ipv4_blocked(ntohl(v4.s_addr), allow_local_http)) {
@@ -2020,7 +1963,6 @@ UrlValidationResult validate_outbound_url(
         return res;
     }
 
-    // DNS resolution post-check against rebinding / private A/AAAA records
     if (resolve_dns) {
         addrinfo hints{};
         hints.ai_family = AF_UNSPEC;
@@ -2060,7 +2002,6 @@ UrlValidationResult validate_outbound_url(
     return res;
 }
 
-// ==================== STAGE 4: FAIL-CLOSED SIGNED AGENT UPDATE ====================
 
 int compare_semver(const std::string& a, const std::string& b) {
     auto parse_parts = [](std::string s) -> std::tuple<int, int, int> {
@@ -2130,7 +2071,6 @@ std::string build_agent_update_manifest_v71(
 namespace {
 
 bool parse_iso8601_utc_epoch(const std::string& iso, std::int64_t& out_epoch) {
-    // Strictly YYYY-MM-DDTHH:MM:SSZ (20 chars)
     if (iso.size() != 20 || iso[4] != '-' || iso[7] != '-' || iso[10] != 'T' ||
         iso[13] != ':' || iso[16] != ':' || iso[19] != 'Z') {
         return false;
@@ -2204,12 +2144,10 @@ AgentUpdateVerifyResult verify_agent_update_manifest_v71(
         return {false, "Ed25519 signature is required (fail-closed)"};
     }
 
-    // Strict SemVer anti-downgrade against node's own compile-time version
     if (pinned_current_version.empty() || compare_semver(manifest.version, pinned_current_version) <= 0) {
         return {false, "Downgrade or same-version update refused (" + manifest.version + " <= " + pinned_current_version + ")"};
     }
 
-    // Strict manifest expiry check (present, valid ISO-8601 UTC, not expired, bounded <= 180 days)
     std::int64_t exp_epoch = 0;
     if (!parse_iso8601_utc_epoch(manifest.expires_at, exp_epoch)) {
         return {false, "Manifest 'expires_at' must be a valid ISO-8601 UTC timestamp (YYYY-MM-DDTHH:MM:SSZ)"};
@@ -2263,18 +2201,15 @@ AgentUpdateVerifyResult verify_agent_update_manifest(
             return {false, "Parameter 'sha256' must be 64 hexadecimal characters"};
         }
     }
-    // Fail-closed: NEVER skip signature check if key or signature is missing
     if (trim_ascii(signing_public_key_pem).empty()) {
         return {false, "Ed25519 signing_public_key_pem is required (fail-closed)"};
     }
     if (trim_ascii(ed25519_sig_b64).empty()) {
         return {false, "Ed25519 ed25519_sig_b64 signature is required (fail-closed)"};
     }
-    // Anti-downgrade SemVer pinning
     if (!current_version.empty() && compare_semver(target_version, current_version) <= 0) {
         return {false, "Downgrade or same-version update refused (" + target_version + " <= " + current_version + ")"};
     }
-    // SSRF / HTTPS check on download_url if supplied
     if (!download_url.empty()) {
         const auto uv = validate_outbound_url(download_url, false, resolve_dns);
         if (!uv.allowed) {
@@ -2295,7 +2230,6 @@ AgentUpdateVerifyResult verify_agent_update_manifest(
     return {true, ""};
 }
 
-// ==================== STAGE 5: ALERT ROUTING & PATCH SCHEDULE HELPERS ====================
 
 bool severity_meets_minimum(const std::string& event_sev, const std::string& min_sev) {
     auto rank = [](const std::string& s) -> int {
@@ -2315,14 +2249,12 @@ bool is_in_quiet_hours(int utc_hour, int quiet_start, int quiet_end) {
     if (quiet_start < quiet_end) {
         return h >= quiet_start && h < quiet_end;
     }
-    // Wraparound across midnight (e.g. 22 -> 07)
     return h >= quiet_start || h < quiet_end;
 }
 
 bool matches_patch_schedule(const std::string& schedule, int utc_wday, int utc_hour) {
     const std::string s = to_lower_ascii(trim_ascii(schedule));
     if (s.empty() || s == "off" || s == "manual" || s == "disabled") return false;
-    // Expected formats: "Tue 03:00", "Daily 02:00", "Sun 04:00", "Mon,Thu 03:00"
     const auto sp = s.find(' ');
     if (sp == std::string::npos) return false;
     const std::string days_part = trim_ascii(s.substr(0, sp));
@@ -2341,7 +2273,6 @@ bool matches_patch_schedule(const std::string& schedule, int utc_wday, int utc_h
     return days_part.find(kDays[utc_wday]) != std::string::npos;
 }
 
-// ==================== STAGE 7: SENSITIVE LOG MASKING ====================
 
 std::string mask_sensitive_log_text(const std::string& input) {
     if (input.empty()) return input;
@@ -2387,7 +2318,6 @@ std::string mask_sensitive_log_text(const std::string& input) {
     return out;
 }
 
-// ==================== NATIVE SMTP / SMTPS / STARTTLS EMAIL CLIENT ====================
 
 std::string sanitize_smtp_header(const std::string& input) {
     std::string out;
@@ -2437,7 +2367,6 @@ bool is_smtp_host_blocked_ip(const std::string& ip_str, bool allow_private) {
     in6_addr v6{};
     if (inet_pton(AF_INET6, ip_str.c_str(), &v6) == 1) {
         const auto* b = v6.s6_addr;
-        // IPv4-mapped IPv6 (::ffff:0:0/96) -> evaluate embedded IPv4 against IPv4 SSRF rules
         bool is_v4_mapped = true;
         for (int i = 0; i < 10; ++i) if (b[i] != 0) is_v4_mapped = false;
         if (is_v4_mapped && b[10] == 0xFF && b[11] == 0xFF) {
@@ -2449,7 +2378,6 @@ bool is_smtp_host_blocked_ip(const std::string& ip_str, bool allow_private) {
             }
             return true;
         }
-        // NAT64 (64:ff9b::/96) & multicast (ff00::/8)
         if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B) return true;
         if (b[0] == 0xFF) return true;
         bool is_loopback = true;
@@ -2898,6 +2826,270 @@ std::optional<std::string> generate_totp_sha1(
     std::ostringstream oss;
     oss << std::setw(digits) << std::setfill('0') << (bin_code % mod);
     return oss.str();
+}
+
+std::string generate_totp_secret_base32(std::size_t num_bytes) {
+    static constexpr char kAlpha[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    const std::size_t n = std::clamp<std::size_t>(num_bytes, 16, 40);
+    std::vector<unsigned char> raw(n);
+    if (RAND_bytes(raw.data(), static_cast<int>(n)) != 1) return {};
+    std::string out;
+    std::uint32_t buf = 0;
+    int bits = 0;
+    for (unsigned char b : raw) {
+        buf = (buf << 8) | b;
+        bits += 8;
+        while (bits >= 5) {
+            bits -= 5;
+            out.push_back(kAlpha[(buf >> bits) & 0x1FU]);
+        }
+    }
+    if (bits > 0) {
+        out.push_back(kAlpha[(buf << (5 - bits)) & 0x1FU]);
+    }
+    return out;
+}
+
+bool verify_totp_sha1(
+    const std::string& base32_secret,
+    const std::string& supplied_code,
+    std::int64_t now_epoch,
+    int skew_steps,
+    std::int64_t last_accepted_step,
+    std::int64_t* out_matched_step,
+    int step_sec,
+    int digits) {
+    if (step_sec <= 0) step_sec = 30;
+    if (digits < 6 || digits > 8) digits = 6;
+    if (supplied_code.size() != static_cast<std::size_t>(digits)) return false;
+    for (unsigned char c : supplied_code) {
+        if (!std::isdigit(c)) return false;
+    }
+    if (now_epoch <= 0) {
+        now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    const int skew = std::clamp(skew_steps, 0, 2);
+    const std::int64_t cur_step = now_epoch / step_sec;
+    for (int d = -skew; d <= skew; ++d) {
+        const std::int64_t step = cur_step + d;
+        if (step <= 0 || step <= last_accepted_step) continue;
+        const auto expected = generate_totp_sha1(base32_secret, step * step_sec, step_sec, digits);
+        if (expected && crypto::constant_time_equals(*expected, supplied_code)) {
+            if (out_matched_step) *out_matched_step = step;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_safe_kb_id(const std::string& kb) {
+    if (kb.size() < 6 || kb.size() > 11) return false;
+    if (!((kb[0] == 'K' || kb[0] == 'k') && (kb[1] == 'B' || kb[1] == 'b'))) return false;
+    for (std::size_t i = 2; i < kb.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(kb[i]))) return false;
+    }
+    return true;
+}
+
+bool is_safe_package_id(const std::string& pkg) {
+    if (pkg.empty() || pkg.size() > 128) return false;
+    const unsigned char first = static_cast<unsigned char>(pkg.front());
+    if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9'))) {
+        return false;
+    }
+    if (pkg.find("..") != std::string::npos) return false;
+    for (unsigned char ch : pkg) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
+                        ch == '-' || ch == '+';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string sanitize_csv_cell(const std::string& cell) {
+    std::string s = cell;
+    std::size_t first_non_ws = 0;
+    while (first_non_ws < s.size() && (s[first_non_ws] == ' ' || s[first_non_ws] == '\t' || s[first_non_ws] == '\r' || s[first_non_ws] == '\n')) {
+        ++first_non_ws;
+    }
+    if (!s.empty()) {
+        const char lead = s[0];
+        const char eff = (first_non_ws < s.size()) ? s[first_non_ws] : lead;
+        if (lead == '\t' || lead == '\r' || lead == '=' || lead == '+' || lead == '-' || lead == '@' ||
+            eff == '=' || eff == '+' || eff == '-' || eff == '@') {
+            s.insert(s.begin(), '\'');
+        }
+    }
+    bool need_quote = false;
+    for (char c : s) {
+        if (c == ',' || c == '"' || c == '\r' || c == '\n') {
+            need_quote = true;
+            break;
+        }
+    }
+    if (!need_quote) return s;
+    std::string out;
+    out.reserve(s.size() + 4);
+    out.push_back('"');
+    for (char c : s) {
+        if (c == '"') out += "\"\"";
+        else out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+std::string escape_html(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 16);
+    for (char c : input) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::string render_summary_report_html(const nlohmann::json& report) {
+    std::ostringstream html;
+    html << "<!doctype html><html><head><meta charset=\"utf-8\">"
+         << "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">"
+         << "<title>MAST Summary Report</title>"
+         << "<style>body{font-family:system-ui,sans-serif;margin:24px;color:#111;background:#fff}"
+         << "table{border-collapse:collapse;width:100%;margin-top:12px}th,td{border:1px solid #ddd;padding:6px 10px;text-align:left;font-size:13px}"
+         << ".kpis{display:flex;gap:16px;margin:12px 0}.kpi{border:1px solid #ddd;padding:10px 14px;border-radius:6px}</style></head><body>";
+    html << "<h1>MAST Operation Mesh — Client Summary Report</h1>";
+    html << "<div class=\"kpis\">"
+         << "<div class=\"kpi\"><b>Health Score</b><br>" << escape_html(std::to_string(report.value("health_score_pct", 0.0))) << "%</div>"
+         << "<div class=\"kpi\"><b>Availability</b><br>" << escape_html(std::to_string(report.value("availability_pct", 0.0))) << "%</div>"
+         << "<div class=\"kpi\"><b>Patch Compliance</b><br>" << escape_html(std::to_string(report.value("patch_compliance_pct", 0.0))) << "%</div>"
+         << "<div class=\"kpi\"><b>Open Alerts</b><br>" << report.value("open_alerts", 0) << "</div>"
+         << "</div>";
+    if (report.contains("disk_hotspots") && report["disk_hotspots"].is_array() && !report["disk_hotspots"].empty()) {
+        html << "<h2>Disk Usage Hot Spots</h2><table><thead><tr><th>Node</th><th>Mount</th><th>Used %</th></tr></thead><tbody>";
+        for (const auto& d : report["disk_hotspots"]) {
+            html << "<tr><td>" << escape_html(d.value("node_id", "")) << "</td><td>"
+                 << escape_html(d.value("mount", "")) << "</td><td>"
+                 << escape_html(std::to_string(d.value("percent", 0.0))) << "%</td></tr>";
+        }
+        html << "</tbody></table>";
+    }
+    if (report.contains("top_alerts") && report["top_alerts"].is_array() && !report["top_alerts"].empty()) {
+        html << "<h2>Top Recurring Alerts</h2><table><thead><tr><th>Rule</th><th>Severity</th><th>Count</th></tr></thead><tbody>";
+        for (const auto& a : report["top_alerts"]) {
+            html << "<tr><td>" << escape_html(a.value("rule_key", "")) << "</td><td>"
+                 << escape_html(a.value("severity", "")) << "</td><td>"
+                 << a.value("count", 0) << "</td></tr>";
+        }
+        html << "</tbody></table>";
+    }
+    html << "</body></html>";
+    return html.str();
+}
+
+std::string compute_webhook_hmac_sha256(
+    const std::string& secret,
+    const std::string& timestamp,
+    const std::string& body) {
+    if (secret.empty()) return {};
+    const std::string msg = timestamp + "." + body;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int dlen = 0;
+    if (!HMAC(EVP_sha256(),
+              secret.data(), static_cast<int>(secret.size()),
+              reinterpret_cast<const unsigned char*>(msg.data()), msg.size(),
+              digest, &dlen) || dlen == 0) {
+        return {};
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(dlen * 2);
+    for (unsigned int i = 0; i < dlen; ++i) {
+        hex.push_back(kHex[(digest[i] >> 4) & 0x0F]);
+        hex.push_back(kHex[digest[i] & 0x0F]);
+    }
+    return "sha256=" + hex;
+}
+
+std::string render_notification_template(
+    const std::string& tmpl,
+    const std::map<std::string, std::string>& vars) {
+    std::string out;
+    out.reserve(tmpl.size() + 64);
+    std::size_t pos = 0;
+    while (pos < tmpl.size()) {
+        const std::size_t open = tmpl.find("{{", pos);
+        if (open == std::string::npos) {
+            out.append(tmpl, pos, std::string::npos);
+            break;
+        }
+        out.append(tmpl, pos, open - pos);
+        const std::size_t close = tmpl.find("}}", open + 2);
+        if (close == std::string::npos) {
+            out.append(tmpl, open, std::string::npos);
+            break;
+        }
+        const std::string key = trim_ascii(tmpl.substr(open + 2, close - (open + 2)));
+        auto it = vars.find(key);
+        if (it != vars.end()) {
+            out += it->second;
+        } else {
+            out.append(tmpl, open, (close + 2) - open);
+        }
+        pos = close + 2;
+    }
+    return out;
+}
+
+namespace {
+bool ipv4_matches_cidr(std::uint32_t ip_host_order, const std::string& cidr) {
+    const auto slash = cidr.find('/');
+    const std::string ip_part = (slash == std::string::npos) ? cidr : cidr.substr(0, slash);
+    int prefix = (slash == std::string::npos) ? 32 : -1;
+    if (slash != std::string::npos) {
+        try { prefix = std::stoi(cidr.substr(slash + 1)); } catch (...) { return false; }
+    }
+    if (prefix < 0 || prefix > 32) return false;
+    in_addr net{};
+    if (inet_pton(AF_INET, ip_part.c_str(), &net) != 1) return false;
+    const std::uint32_t mask = (prefix == 0) ? 0U : (~0U << (32 - prefix));
+    return (ip_host_order & mask) == (ntohl(net.s_addr) & mask);
+}
+} // namespace
+
+UrlValidationResult validate_outbound_url_with_allowlist(
+    const std::string& url,
+    bool allow_local_http,
+    bool resolve_dns,
+    const std::vector<std::string>& allow_private_cidrs) {
+    auto res = validate_outbound_url(url, allow_local_http, resolve_dns);
+    if (res.allowed || allow_private_cidrs.empty()) return res;
+
+    const std::string low_host = to_lower_ascii(res.host);
+    if (res.host.empty() || low_host == "metadata.google.internal" ||
+        low_host == "metadata.goog" || low_host == "169.254.169.254") {
+        return res;
+    }
+    in_addr v4{};
+    if (inet_pton(AF_INET, res.host.c_str(), &v4) == 1) {
+        const std::uint32_t h = ntohl(v4.s_addr);
+        if ((h & 0xFFFF0000U) == 0xA9FE0000U) return res;
+        for (const auto& cidr : allow_private_cidrs) {
+            if (ipv4_matches_cidr(h, cidr)) {
+                res.allowed = true;
+                res.error.clear();
+                return res;
+            }
+        }
+    }
+    return res;
 }
 
 } // namespace mass::rmm

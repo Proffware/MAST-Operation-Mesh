@@ -58,7 +58,6 @@ RmmStore::RmmStore(const std::filesystem::path& db_path) : db_path_(db_path) {
     sqlite3* raw = nullptr;
     if (sqlite3_open(db_path.string().c_str(), &raw) == SQLITE_OK && raw) {
         sqlite3_busy_timeout(raw, 5000);
-        // Stage 7 + DPAPI DR: Bound WAL growth (16 MB limit + 1000-page auto-checkpoint) & zero freed pages
         sqlite3_exec(raw,
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; "
             "PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=1000; PRAGMA journal_size_limit=16777216;",
@@ -89,7 +88,6 @@ bool RmmStore::init_schema() {
     std::lock_guard<std::mutex> lk(mutex_);
     if (!db_) return false;
 
-    // Stage 7: Schema version check + automatic pre-migration backup when upgrading an existing non-empty DB
     constexpr int kTargetSchemaVersion = 7;
     int cur_ver = 0;
     {
@@ -482,12 +480,86 @@ CREATE TABLE IF NOT EXISTS rmm_vault (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rmm_patch_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id INTEGER NOT NULL DEFAULT 1,
+    kb_or_pkg TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'os',
+    manager TEXT NOT NULL DEFAULT 'auto',
+    decision TEXT NOT NULL DEFAULT 'pending',
+    defer_until TEXT NOT NULL DEFAULT '',
+    decided_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(policy_id, kb_or_pkg, kind)
+);
+CREATE TABLE IF NOT EXISTS rmm_maintenance_windows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    policy_id INTEGER NOT NULL DEFAULT 1,
+    name TEXT NOT NULL,
+    day_of_week_mask INTEGER NOT NULL DEFAULT 127,
+    start_hhmm TEXT NOT NULL DEFAULT '03:00',
+    duration_min INTEGER NOT NULL DEFAULT 120,
+    allow_reboot INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_report_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    client_id INTEGER NOT NULL DEFAULT 1,
+    org_id INTEGER NOT NULL DEFAULT 1,
+    template TEXT NOT NULL DEFAULT 'executive',
+    format TEXT NOT NULL DEFAULT 'csv',
+    cron_expr TEXT NOT NULL DEFAULT '0 8 * * 1',
+    channel_id INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_report_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id INTEGER NOT NULL DEFAULT 0,
+    client_id INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'ok',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    delivered_at TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS rmm_alert_triage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alert_id INTEGER NOT NULL DEFAULT 0,
+    node_id TEXT NOT NULL,
+    client_id INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'completed',
+    diag_summary_json TEXT NOT NULL DEFAULT '{}',
+    root_cause TEXT NOT NULL DEFAULT '',
+    proposed_action_id TEXT NOT NULL DEFAULT '',
+    model_used TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rmm_oidc_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    issuer_url TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    client_secret_enc TEXT NOT NULL DEFAULT '',
+    redirect_uri TEXT NOT NULL DEFAULT '',
+    scopes TEXT NOT NULL DEFAULT 'openid profile email',
+    group_claim TEXT NOT NULL DEFAULT 'groups',
+    role_map_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
 )SQL";
 
     if (!exec_sql(ddl)) return false;
 
-    // Non-destructive additive migrations & Stage 7 performance indexes
     exec_sql("ALTER TABLE rmm_api_keys ADD COLUMN last_used_at TEXT NOT NULL DEFAULT '';");
+    exec_sql("ALTER TABLE rbac_users ADD COLUMN totp_secret_enc TEXT NOT NULL DEFAULT '';");
+    exec_sql("ALTER TABLE rbac_users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;");
+    exec_sql("ALTER TABLE rbac_users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;");
+    exec_sql("ALTER TABLE rbac_users ADD COLUMN recovery_codes_json TEXT NOT NULL DEFAULT '[]';");
     exec_sql("CREATE INDEX IF NOT EXISTS idx_rmm_events_node_id ON rmm_events(node_id, id DESC);");
     exec_sql("CREATE INDEX IF NOT EXISTS idx_rmm_alerts_status_node ON rmm_alerts(status, node_id);");
     exec_sql("CREATE INDEX IF NOT EXISTS idx_rmm_tel_hist_node_ts ON rmm_telemetry_history(node_id, ts_epoch);");
@@ -511,7 +583,6 @@ CREATE TABLE IF NOT EXISTS rmm_vault (
     seed_one("INSERT OR IGNORE INTO rmm_scripts(name, language, content, risk, description, created_at) VALUES ('Disk & Temp Cleanup', 'powershell', 'Get-ChildItem $env:TEMP -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum', 'read_only', 'Inspect temporary folder size', ?);");
     seed_one("INSERT OR IGNORE INTO rmm_scripts(name, language, content, risk, description, created_at) VALUES ('Windows Security Quick Check', 'powershell', 'Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureLastUpdated | ConvertTo-Json', 'read_only', 'Inspect Defender status', ?);");
     seed_one("INSERT OR IGNORE INTO rmm_scripts(name, language, content, risk, description, created_at) VALUES ('Linux Uptime & Failed Units', 'bash', 'uptime && systemctl --failed --no-pager || true', 'read_only', 'Inspect Linux uptime and failed systemd services', ?);");
-    // Stage 4: Automatically migrate any legacy plaintext channel/PSA secrets to DPAPI / AES-GCM
     {
         std::vector<std::pair<std::int64_t, std::string>> plain_ch;
         sqlite3_stmt* st = nullptr;
@@ -1549,7 +1620,6 @@ nlohmann::json RmmStore::list_channels() {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const std::string raw = col_text(st, 3);
             const bool has_secret = !raw.empty() && raw != "{}";
-            // Stage 3: NEVER return raw bot_token / webhook_url / SMTP password to WebUI/API!
             arr.push_back({
                 {"id", sqlite3_column_int64(st, 0)},
                 {"name", col_text(st, 1)},
@@ -2090,7 +2160,6 @@ int RmmStore::migrate_plaintext_secrets() {
         }
     }
     if (migrated > 0) {
-        // DPAPI DR §5: flush WAL & rebuild free pages so plaintext remnants cannot survive in -wal or slack space
         exec_sql("PRAGMA secure_delete=ON;");
         exec_sql("PRAGMA wal_checkpoint(TRUNCATE);");
         exec_sql("VACUUM;");
@@ -2474,7 +2543,6 @@ RmmStore::JobPreApprovalResult RmmStore::verify_and_consume_job_preapproval(
     const std::string& live_member_set_hash,
     std::int64_t now_epoch) {
     JobPreApprovalResult res;
-    // Rule: Strict group policy ALWAYS overrides pre-approval -> live human approval required!
     std::string gp_low = target_node_group_policy;
     for (char& c : gp_low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (gp_low == "strict" || gp_low == "restricted") {
@@ -2557,7 +2625,6 @@ RmmStore::JobPreApprovalResult RmmStore::verify_and_consume_job_preapproval(
     }
     if (mem_pol == "reapprove_on_change") {
         if (!crypto::constant_time_equals(live_member_set_hash, stored_mh)) {
-            // Suspend pre-approval on group membership drift (fail-closed)
             const std::string now = utc_now_iso();
             sqlite3_stmt* rev = nullptr;
             if (sqlite3_prepare_v2(db_.get(),
@@ -2593,7 +2660,6 @@ RmmStore::JobPreApprovalResult RmmStore::verify_and_consume_job_preapproval(
         return res;
     }
 
-    // Atomic run budget consumption
     const std::string now = utc_now_iso();
     sqlite3_stmt* upd = nullptr;
     if (sqlite3_prepare_v2(db_.get(),
@@ -2649,7 +2715,6 @@ void RmmStore::append_telemetry_sample(const std::string& node_id, const rmm::Te
         sqlite3_step(st);
         sqlite3_finalize(st);
     }
-    // Keep bounded history per node (~1000 samples)
     if (sqlite3_prepare_v2(db_.get(),
         "DELETE FROM rmm_telemetry_history WHERE node_id=? AND id NOT IN "
         "(SELECT id FROM rmm_telemetry_history WHERE node_id=? ORDER BY id DESC LIMIT 1000);",
@@ -2972,7 +3037,6 @@ std::int64_t RmmStore::create_pending_power(
     const std::string now = utc_now_iso();
     const std::int64_t created_ep = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    // Mark any prior scheduled power action on same node as superseded
     {
         sqlite3_stmt* up = nullptr;
         if (sqlite3_prepare_v2(db_.get(),
@@ -3120,7 +3184,6 @@ int RmmStore::reconcile_expired_pending_power(std::int64_t now_epoch) {
     if (!db_) return 0;
     const std::string now = utc_now_iso();
     sqlite3_stmt* st = nullptr;
-    // Allow 15s grace window after execute_at_epoch before transitioning to reconciled_expired
     if (sqlite3_prepare_v2(db_.get(),
         "UPDATE rmm_pending_power SET status='reconciled_expired', updated_at=?, cancel_note='Countdown elapsed' "
         "WHERE status='scheduled' AND execute_at_epoch + 15 <= ?;",
@@ -3138,7 +3201,6 @@ int RmmStore::reconcile_node_reconnect_pending_power(
     std::lock_guard<std::mutex> lk(mutex_);
     if (!db_ || node_id.empty()) return 0;
     const std::string now = utc_now_iso();
-    // If node uptime is smaller than elapsed time since action was scheduled, host rebooted -> mark executed!
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_.get(),
         "UPDATE rmm_pending_power SET status='executed', updated_at=?, cancel_note='Reconciled on node reconnect (reboot detected)' "
@@ -3154,7 +3216,6 @@ int RmmStore::reconcile_node_reconnect_pending_power(
     return changed;
 }
 
-// ==================== STAGE 7: SCHEMA VERSION, WAL MAINTENANCE & ONLINE BACKUP ====================
 
 int RmmStore::schema_version() const {
     std::lock_guard<std::mutex> lk(mutex_);
@@ -4256,6 +4317,512 @@ nlohmann::json RmmStore::get_fleet_inventory_summary() {
         {"hardware_nodes", std::move(hw_nodes)},
         {"patch_nodes", std::move(patch_nodes)}
     };
+}
+
+
+nlohmann::json RmmStore::list_patch_approvals(std::int64_t policy_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const char* sql = (policy_id > 0)
+        ? "SELECT id, policy_id, kb_or_pkg, kind, manager, decision, defer_until, decided_by, updated_at "
+          "FROM rmm_patch_approvals WHERE policy_id = ? ORDER BY updated_at DESC;"
+        : "SELECT id, policy_id, kb_or_pkg, kind, manager, decision, defer_until, decided_by, updated_at "
+          "FROM rmm_patch_approvals ORDER BY updated_at DESC;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return arr;
+    if (policy_id > 0) sqlite3_bind_int64(st, 1, policy_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        arr.push_back({
+            {"id", sqlite3_column_int64(st, 0)},
+            {"policy_id", sqlite3_column_int64(st, 1)},
+            {"kb_or_pkg", col_text(st, 2)},
+            {"kind", col_text(st, 3)},
+            {"manager", col_text(st, 4)},
+            {"decision", col_text(st, 5)},
+            {"defer_until", col_text(st, 6)},
+            {"decided_by", col_text(st, 7)},
+            {"updated_at", col_text(st, 8)}
+        });
+    }
+    sqlite3_finalize(st);
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_patch_approval(
+    std::int64_t policy_id, const std::string& kb_or_pkg, const std::string& kind,
+    const std::string& manager, const std::string& decision, const std::string& defer_until,
+    const std::string& decided_by) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || kb_or_pkg.empty()) return 0;
+    const std::string now = utc_now_iso();
+    const char* sql =
+        "INSERT INTO rmm_patch_approvals (policy_id, kb_or_pkg, kind, manager, decision, defer_until, decided_by, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(policy_id, kb_or_pkg, kind) DO UPDATE SET "
+        "manager=excluded.manager, decision=excluded.decision, defer_until=excluded.defer_until, "
+        "decided_by=excluded.decided_by, updated_at=excluded.updated_at;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, policy_id > 0 ? policy_id : 1);
+    sqlite3_bind_text(st, 2, kb_or_pkg.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, kind.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, manager.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, decision.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, defer_until.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, decided_by.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? static_cast<std::int64_t>(sqlite3_last_insert_rowid(db_.get())) : 0;
+}
+
+nlohmann::json RmmStore::list_maintenance_windows(std::int64_t policy_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const char* sql = (policy_id > 0)
+        ? "SELECT id, policy_id, name, day_of_week_mask, start_hhmm, duration_min, allow_reboot, enabled, created_at "
+          "FROM rmm_maintenance_windows WHERE policy_id = ? ORDER BY id DESC;"
+        : "SELECT id, policy_id, name, day_of_week_mask, start_hhmm, duration_min, allow_reboot, enabled, created_at "
+          "FROM rmm_maintenance_windows ORDER BY id DESC;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return arr;
+    if (policy_id > 0) sqlite3_bind_int64(st, 1, policy_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        arr.push_back({
+            {"id", sqlite3_column_int64(st, 0)},
+            {"policy_id", sqlite3_column_int64(st, 1)},
+            {"name", col_text(st, 2)},
+            {"day_of_week_mask", sqlite3_column_int(st, 3)},
+            {"start_hhmm", col_text(st, 4)},
+            {"duration_min", sqlite3_column_int(st, 5)},
+            {"allow_reboot", sqlite3_column_int(st, 6) != 0},
+            {"enabled", sqlite3_column_int(st, 7) != 0},
+            {"created_at", col_text(st, 8)}
+        });
+    }
+    sqlite3_finalize(st);
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_maintenance_window(
+    std::int64_t id, std::int64_t policy_id, const std::string& name,
+    int day_of_week_mask, const std::string& start_hhmm, int duration_min,
+    bool allow_reboot, bool enabled) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || name.empty()) return 0;
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (id > 0) {
+        const char* sql =
+            "UPDATE rmm_maintenance_windows SET policy_id=?, name=?, day_of_week_mask=?, "
+            "start_hhmm=?, duration_min=?, allow_reboot=?, enabled=? WHERE id=?;";
+        if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_int64(st, 1, policy_id > 0 ? policy_id : 1);
+        sqlite3_bind_text(st, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st, 3, day_of_week_mask & 127);
+        sqlite3_bind_text(st, 4, start_hhmm.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(st, 5, std::clamp(duration_min, 15, 1440));
+        sqlite3_bind_int(st, 6, allow_reboot ? 1 : 0);
+        sqlite3_bind_int(st, 7, enabled ? 1 : 0);
+        sqlite3_bind_int64(st, 8, id);
+        const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+    const char* sql =
+        "INSERT INTO rmm_maintenance_windows (policy_id, name, day_of_week_mask, start_hhmm, duration_min, allow_reboot, enabled, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, policy_id > 0 ? policy_id : 1);
+    sqlite3_bind_text(st, 2, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 3, day_of_week_mask & 127);
+    sqlite3_bind_text(st, 4, start_hhmm.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 5, std::clamp(duration_min, 15, 1440));
+    sqlite3_bind_int(st, 6, allow_reboot ? 1 : 0);
+    sqlite3_bind_int(st, 7, enabled ? 1 : 0);
+    sqlite3_bind_text(st, 8, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? static_cast<std::int64_t>(sqlite3_last_insert_rowid(db_.get())) : 0;
+}
+
+bool RmmStore::delete_maintenance_window(std::int64_t id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), "DELETE FROM rmm_maintenance_windows WHERE id=?;", -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool RmmStore::is_policy_in_maintenance_window(std::int64_t policy_id, int utc_wday, int utc_hour, int utc_min) {
+    const auto wins = list_maintenance_windows(policy_id);
+    if (!wins.is_array() || wins.empty()) return true; // No windows defined -> unrestricted unless policy gates
+    const int cur_total = utc_wday * 1440 + utc_hour * 60 + utc_min;
+    for (const auto& w : wins) {
+        if (!w.value("enabled", true)) continue;
+        const int mask = w.value("day_of_week_mask", 127);
+        const std::string hhmm = w.value("start_hhmm", "03:00");
+        if (hhmm.size() < 5 || hhmm[2] != ':') continue;
+        int sh = 0, sm = 0;
+        try { sh = std::stoi(hhmm.substr(0, 2)); sm = std::stoi(hhmm.substr(3, 2)); } catch (...) { continue; }
+        const int dur = std::clamp(w.value("duration_min", 120), 15, 1440);
+        for (int d = 0; d < 7; ++d) {
+            if ((mask & (1 << d)) == 0) continue;
+            const int start = d * 1440 + sh * 60 + sm;
+            const int end = start + dur;
+            if (cur_total >= start && cur_total < end) return true;
+            if (end > 10080 && cur_total < (end - 10080)) return true; // week wraparound
+        }
+    }
+    return false;
+}
+
+
+nlohmann::json RmmStore::list_report_schedules(std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, name, client_id, org_id, template, format, cron_expr, channel_id, enabled, last_run_at, created_by, created_at "
+          "FROM rmm_report_schedules WHERE client_id = ? ORDER BY id DESC;"
+        : "SELECT id, name, client_id, org_id, template, format, cron_expr, channel_id, enabled, last_run_at, created_by, created_at "
+          "FROM rmm_report_schedules ORDER BY id DESC;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return arr;
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 1, client_scope_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        arr.push_back({
+            {"id", sqlite3_column_int64(st, 0)},
+            {"name", col_text(st, 1)},
+            {"client_id", sqlite3_column_int64(st, 2)},
+            {"org_id", sqlite3_column_int64(st, 3)},
+            {"template", col_text(st, 4)},
+            {"format", col_text(st, 5)},
+            {"cron_expr", col_text(st, 6)},
+            {"channel_id", sqlite3_column_int64(st, 7)},
+            {"enabled", sqlite3_column_int(st, 8) != 0},
+            {"last_run_at", col_text(st, 9)},
+            {"created_by", col_text(st, 10)},
+            {"created_at", col_text(st, 11)}
+        });
+    }
+    sqlite3_finalize(st);
+    return arr;
+}
+
+std::int64_t RmmStore::upsert_report_schedule(
+    std::int64_t id, const std::string& name, std::int64_t client_id, std::int64_t org_id,
+    const std::string& tpl, const std::string& format, const std::string& cron_expr,
+    std::int64_t channel_id, bool enabled, const std::string& created_by) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || name.empty()) return 0;
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (id > 0) {
+        const char* sql =
+            "UPDATE rmm_report_schedules SET name=?, client_id=?, org_id=?, template=?, format=?, cron_expr=?, channel_id=?, enabled=? WHERE id=?;";
+        if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+        sqlite3_bind_text(st, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, client_id > 0 ? client_id : 1);
+        sqlite3_bind_int64(st, 3, org_id > 0 ? org_id : 1);
+        sqlite3_bind_text(st, 4, tpl.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, format.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 6, cron_expr.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 7, channel_id);
+        sqlite3_bind_int(st, 8, enabled ? 1 : 0);
+        sqlite3_bind_int64(st, 9, id);
+        const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+        sqlite3_finalize(st);
+        return ok ? id : 0;
+    }
+    const char* sql =
+        "INSERT INTO rmm_report_schedules (name, client_id, org_id, template, format, cron_expr, channel_id, enabled, created_by, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_text(st, 1, name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, client_id > 0 ? client_id : 1);
+    sqlite3_bind_int64(st, 3, org_id > 0 ? org_id : 1);
+    sqlite3_bind_text(st, 4, tpl.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, format.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, cron_expr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 7, channel_id);
+    sqlite3_bind_int(st, 8, enabled ? 1 : 0);
+    sqlite3_bind_text(st, 9, created_by.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? static_cast<std::int64_t>(sqlite3_last_insert_rowid(db_.get())) : 0;
+}
+
+bool RmmStore::delete_report_schedule(std::int64_t id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || id <= 0) return false;
+    const char* sql = (client_scope_id > 0)
+        ? "DELETE FROM rmm_report_schedules WHERE id=? AND client_id=?;"
+        : "DELETE FROM rmm_report_schedules WHERE id=?;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int64(st, 1, id);
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 2, client_scope_id);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+void RmmStore::record_report_run(
+    std::int64_t schedule_id, std::int64_t client_id, const std::string& status,
+    const std::string& summary_json, const std::string& error) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_) return;
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "INSERT INTO rmm_report_runs (schedule_id, client_id, status, summary_json, delivered_at, error) "
+        "VALUES (?, ?, ?, ?, ?, ?);", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, schedule_id);
+        sqlite3_bind_int64(st, 2, client_id > 0 ? client_id : 1);
+        sqlite3_bind_text(st, 3, status.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 4, summary_json.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 5, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 6, error.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    if (schedule_id > 0 && sqlite3_prepare_v2(db_.get(),
+        "UPDATE rmm_report_schedules SET last_run_at=? WHERE id=?;", -1, &st, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, now.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, schedule_id);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+}
+
+nlohmann::json RmmStore::list_report_runs(std::int64_t client_scope_id, int limit) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, schedule_id, client_id, status, summary_json, delivered_at, error "
+          "FROM rmm_report_runs WHERE client_id=? ORDER BY id DESC LIMIT ?;"
+        : "SELECT id, schedule_id, client_id, status, summary_json, delivered_at, error "
+          "FROM rmm_report_runs ORDER BY id DESC LIMIT ?;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return arr;
+    if (client_scope_id > 0) {
+        sqlite3_bind_int64(st, 1, client_scope_id);
+        sqlite3_bind_int(st, 2, std::clamp(limit, 1, 200));
+    } else {
+        sqlite3_bind_int(st, 1, std::clamp(limit, 1, 200));
+    }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        arr.push_back({
+            {"id", sqlite3_column_int64(st, 0)},
+            {"schedule_id", sqlite3_column_int64(st, 1)},
+            {"client_id", sqlite3_column_int64(st, 2)},
+            {"status", col_text(st, 3)},
+            {"summary_json", col_text(st, 4)},
+            {"delivered_at", col_text(st, 5)},
+            {"error", col_text(st, 6)}
+        });
+    }
+    sqlite3_finalize(st);
+    return arr;
+}
+
+
+std::int64_t RmmStore::record_alert_triage(
+    std::int64_t alert_id, const std::string& node_id, std::int64_t client_id,
+    const std::string& status, const std::string& diag_summary_json,
+    const std::string& root_cause, const std::string& proposed_action_id,
+    const std::string& model_used, const std::string& error) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_) return 0;
+    const std::string now = utc_now_iso();
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "INSERT INTO rmm_alert_triage (alert_id, node_id, client_id, status, diag_summary_json, root_cause, proposed_action_id, model_used, error, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return 0;
+    sqlite3_bind_int64(st, 1, alert_id);
+    sqlite3_bind_text(st, 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 3, client_id > 0 ? client_id : 1);
+    sqlite3_bind_text(st, 4, status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, diag_summary_json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, root_cause.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, proposed_action_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, model_used.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, error.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok ? static_cast<std::int64_t>(sqlite3_last_insert_rowid(db_.get())) : 0;
+}
+
+nlohmann::json RmmStore::list_alert_triage(std::int64_t alert_id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json arr = nlohmann::json::array();
+    if (!db_) return arr;
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, alert_id, node_id, client_id, status, diag_summary_json, root_cause, proposed_action_id, model_used, error, created_at "
+          "FROM rmm_alert_triage WHERE alert_id=? AND client_id=? ORDER BY id DESC LIMIT 10;"
+        : "SELECT id, alert_id, node_id, client_id, status, diag_summary_json, root_cause, proposed_action_id, model_used, error, created_at "
+          "FROM rmm_alert_triage WHERE alert_id=? ORDER BY id DESC LIMIT 10;";
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return arr;
+    sqlite3_bind_int64(st, 1, alert_id);
+    if (client_scope_id > 0) sqlite3_bind_int64(st, 2, client_scope_id);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        arr.push_back({
+            {"id", sqlite3_column_int64(st, 0)},
+            {"alert_id", sqlite3_column_int64(st, 1)},
+            {"node_id", col_text(st, 2)},
+            {"client_id", sqlite3_column_int64(st, 3)},
+            {"status", col_text(st, 4)},
+            {"diag_summary_json", col_text(st, 5)},
+            {"root_cause", col_text(st, 6)},
+            {"proposed_action_id", col_text(st, 7)},
+            {"model_used", col_text(st, 8)},
+            {"error", col_text(st, 9)},
+            {"created_at", col_text(st, 10)}
+        });
+    }
+    sqlite3_finalize(st);
+    return arr;
+}
+
+
+nlohmann::json RmmStore::get_rbac_user_mfa(const std::string& username) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || username.empty()) return {{"enabled", false}};
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT totp_enabled, totp_secret_enc, totp_last_step, recovery_codes_json FROM rbac_users WHERE username=? LIMIT 1;",
+        -1, &st, nullptr) != SQLITE_OK) {
+        return {{"enabled", false}};
+    }
+    sqlite3_bind_text(st, 1, username.c_str(), -1, SQLITE_TRANSIENT);
+    nlohmann::json out = {{"enabled", false}};
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        out = {
+            {"enabled", sqlite3_column_int(st, 0) != 0},
+            {"secret_enc", col_text(st, 1)},
+            {"last_step", sqlite3_column_int64(st, 2)},
+            {"recovery_codes_json", col_text(st, 3)}
+        };
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+bool RmmStore::set_rbac_user_mfa(
+    const std::string& username, bool enabled,
+    const std::string& secret_enc, const std::string& recovery_codes_json) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || username.empty()) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "UPDATE rbac_users SET totp_enabled=?, totp_secret_enc=?, recovery_codes_json=? WHERE username=?;",
+        -1, &st, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int(st, 1, enabled ? 1 : 0);
+    sqlite3_bind_text(st, 2, secret_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, recovery_codes_json.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, username.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+bool RmmStore::update_rbac_user_totp_last_step(const std::string& username, std::int64_t step) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_ || username.empty()) return false;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "UPDATE rbac_users SET totp_last_step=? WHERE username=? AND totp_last_step < ?;",
+        -1, &st, nullptr) != SQLITE_OK) {
+        return false;
+    }
+    sqlite3_bind_int64(st, 1, step);
+    sqlite3_bind_text(st, 2, username.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 3, step);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE && sqlite3_changes(db_.get()) > 0);
+    sqlite3_finalize(st);
+    return ok;
+}
+
+nlohmann::json RmmStore::get_oidc_config(bool include_secret) {
+    std::lock_guard<std::mutex> lk(mutex_);
+    nlohmann::json out = {
+        {"enabled", false}, {"issuer_url", ""}, {"client_id", ""},
+        {"redirect_uri", ""}, {"scopes", "openid profile email"},
+        {"group_claim", "groups"}, {"role_map", nlohmann::json::object()},
+        {"has_client_secret", false}
+    };
+    if (!db_) return out;
+    sqlite3_stmt* st = nullptr;
+    if (sqlite3_prepare_v2(db_.get(),
+        "SELECT enabled, issuer_url, client_id, client_secret_enc, redirect_uri, scopes, group_claim, role_map_json "
+        "FROM rmm_oidc_config WHERE id=1;", -1, &st, nullptr) != SQLITE_OK) {
+        return out;
+    }
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        const std::string sec_enc = col_text(st, 3);
+        const auto rmap = nlohmann::json::parse(col_text(st, 7), nullptr, false);
+        out = {
+            {"enabled", sqlite3_column_int(st, 0) != 0},
+            {"issuer_url", col_text(st, 1)},
+            {"client_id", col_text(st, 2)},
+            {"redirect_uri", col_text(st, 4)},
+            {"scopes", col_text(st, 5)},
+            {"group_claim", col_text(st, 6)},
+            {"role_map", rmap.is_object() ? rmap : nlohmann::json::object()},
+            {"has_client_secret", !sec_enc.empty()}
+        };
+        if (include_secret && !sec_enc.empty()) {
+            out["client_secret"] = rmm::unprotect_secret(sec_enc).value_or("");
+        }
+    }
+    sqlite3_finalize(st);
+    return out;
+}
+
+bool RmmStore::save_oidc_config(const nlohmann::json& cfg) {
+    const auto existing = get_oidc_config(true);
+    std::string secret_plain = cfg.value("client_secret", "");
+    if (secret_plain.empty() && existing.value("has_client_secret", false)) {
+        secret_plain = existing.value("client_secret", "");
+    }
+    const std::string secret_enc = secret_plain.empty() ? "" : rmm::protect_secret(secret_plain);
+    const std::string role_map_s = (cfg.contains("role_map") && cfg["role_map"].is_object())
+        ? cfg["role_map"].dump() : existing.value("role_map", nlohmann::json::object()).dump();
+    const std::string now = utc_now_iso();
+
+    std::lock_guard<std::mutex> lk(mutex_);
+    if (!db_) return false;
+    sqlite3_stmt* st = nullptr;
+    const char* sql =
+        "INSERT OR REPLACE INTO rmm_oidc_config "
+        "(id, enabled, issuer_url, client_id, client_secret_enc, redirect_uri, scopes, group_claim, role_map_json, updated_at) "
+        "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+    if (sqlite3_prepare_v2(db_.get(), sql, -1, &st, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int(st, 1, cfg.value("enabled", false) ? 1 : 0);
+    sqlite3_bind_text(st, 2, cfg.value("issuer_url", existing.value("issuer_url", "")).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, cfg.value("client_id", existing.value("client_id", "")).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, secret_enc.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, cfg.value("redirect_uri", existing.value("redirect_uri", "")).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, cfg.value("scopes", existing.value("scopes", "openid profile email")).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, cfg.value("group_claim", existing.value("group_claim", "groups")).c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, role_map_s.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, now.c_str(), -1, SQLITE_TRANSIENT);
+    const bool ok = (sqlite3_step(st) == SQLITE_DONE);
+    sqlite3_finalize(st);
+    return ok;
 }
 
 } // namespace mass::storage
