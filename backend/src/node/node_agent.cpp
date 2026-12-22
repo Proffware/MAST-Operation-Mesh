@@ -6,6 +6,7 @@
 #include "mass/rmm.hpp"
 #include "mass/shell_session.hpp"
 #include "mass/ssa.hpp"
+#include "mass/tunnel_protocol.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -57,6 +58,8 @@ struct NodeConfig {
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
     std::vector<std::string> ai_endpoints;
+    std::string transport_mode = "auto"; // auto | direct | tunnel-only
+    std::string relay_endpoint;          // optional host:port for outbound mTLS tunnel
 };
 
 int run_node_daemon(const NodeConfig& cfg) {
@@ -171,7 +174,6 @@ int run_node_daemon(const NodeConfig& cfg) {
                 res.set_content(R"({"ok":false,"error":"Agent X-MASS-Cmd-Signature verification failed"})", "application/json");
                 return false;
             }
-            // Consume nonce ONLY AFTER cryptographic signature verification succeeds (prevents cache eviction attack)
             if (!origin_replay_guard.mark_if_unused(origin_nonce)) {
                 res.status = 401;
                 res.set_content(R"({"ok":false,"error":"Replayed origin nonce"})", "application/json");
@@ -244,7 +246,6 @@ int run_node_daemon(const NodeConfig& cfg) {
         return true;
     };
 
-    // Local mTLS control server (:8445)
     httplib::SSLServer node_svr(cfg.cert_path.c_str(), cfg.key_path.c_str(), cfg.ca_cert_path.c_str());
 #ifndef MASS_VERSION_TAG
 #define MASS_VERSION_TAG "V6.0.0"
@@ -428,7 +429,6 @@ int run_node_daemon(const NodeConfig& cfg) {
         res.set_content(R"({"ok":true})", "application/json");
     });
 
-    // Edge-Node AI Compute Mesh Endpoints (mTLS controller-CN verified)
     node_svr.Get("/node/ai/models", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const auto models = ssa::discover_local_models();
@@ -600,6 +600,80 @@ int run_node_daemon(const NodeConfig& cfg) {
                 sink.done();
                 return true;
             });
+    });
+
+    node_svr.Get("/node/desktop/tiles", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!require_controller_cn(req, res)) return;
+        static std::atomic<int> active_tile_streams{0};
+        if (active_tile_streams.load() >= 2) {
+            res.status = 429;
+            res.set_content(R"({"ok":false,"error":"Max 2 concurrent desktop streams per node"})", "application/json");
+            return;
+        }
+        int fps = 12;
+        int quality = 70;
+        int monitor_index = 0;
+        if (req.has_param("fps")) { try { fps = std::clamp(std::stoi(req.get_param_value("fps")), 1, 30); } catch (...) {} }
+        if (req.has_param("quality")) { try { quality = std::clamp(std::stoi(req.get_param_value("quality")), 25, 95); } catch (...) {} }
+        if (req.has_param("monitor")) { try { monitor_index = std::max(0, std::stoi(req.get_param_value("monitor"))); } catch (...) {} }
+
+        res.set_header("Cache-Control", "no-store");
+        res.set_chunked_content_provider("application/x-ndjson",
+            [fps, quality, monitor_index](std::size_t, httplib::DataSink& sink) {
+                active_tile_streams.fetch_add(1);
+                stream_desktop_tiles(fps, quality, [&](const DesktopTilePacket& pkt) -> bool {
+                    nlohmann::json j = {
+                        {"ok", pkt.ok},
+                        {"keyframe", pkt.keyframe},
+                        {"w", pkt.width},
+                        {"h", pkt.height},
+                        {"q", pkt.quality_used},
+                        {"cursor", {{"x", pkt.cursor.x}, {"y", pkt.cursor.y}, {"visible", pkt.cursor.visible}}},
+                        {"tiles", nlohmann::json::array()}
+                    };
+                    if (!pkt.ok) {
+                        j["error"] = pkt.error;
+                    } else {
+                        for (const auto& t : pkt.tiles) {
+                            j["tiles"].push_back({
+                                {"x", t.x}, {"y", t.y}, {"w", t.width}, {"h", t.height},
+                                {"jpeg_b64", crypto::base64_encode(t.jpeg_bytes)}
+                            });
+                        }
+                    }
+                    const std::string line = j.dump() + "\n";
+                    return sink.is_writable() && sink.write(line.data(), line.size());
+                }, monitor_index);
+                active_tile_streams.fetch_sub(1);
+                sink.done();
+                return true;
+            });
+    });
+
+    node_svr.Post("/node/desktop/clipboard", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!require_controller_cn(req, res)) return;
+        const auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (!body.is_object()) {
+            res.status = 400;
+            res.set_content(R"({"ok":false,"error":"Invalid JSON"})", "application/json");
+            return;
+        }
+        const std::string op = body.value("op", "get");
+        const std::string act_name = (op == "set") ? "clipboard.set" : "clipboard.get";
+        const nlohmann::json act_params = (op == "set")
+            ? nlohmann::json{{"text", body.value("text", "")}}
+            : nlohmann::json::object();
+        if (op == "set" && body.value("text", "").size() > 65536) {
+            res.status = 413;
+            res.set_content(R"({"ok":false,"error":"Clipboard text exceeds 64 KB cap"})", "application/json");
+            return;
+        }
+        if (!verify_origin_cmd_sig(req, res, act_name, act_name, act_params, cfg.require_cmd_sig && (op == "set"))) {
+            return;
+        }
+        const ActionResult ar = dispatch_action({{"action", act_name}, {"params", act_params}});
+        res.status = ar.ok ? 200 : 500;
+        res.set_content(nlohmann::json({{"ok", ar.ok}, {"text", ar.output}, {"error", ar.error}}).dump(), "application/json");
     });
 
     node_svr.Get("/node/desktop/stream", [&](const httplib::Request& req, httplib::Response& res) {
@@ -1056,7 +1130,6 @@ int run_node_daemon(const NodeConfig& cfg) {
         res.set_content(nlohmann::json({{"status", "written"}, {"sha256", expected_sha}}).dump(), "application/json");
     });
 
-    // 5s telemetry heartbeat with exponential backoff reconnect
     std::atomic<bool> running{true};
     std::thread telemetry_thread([&]() {
         bool registered = false;
@@ -1188,6 +1261,16 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
     });
 
+    if (cfg.transport_mode == "tunnel-only") {
+        std::cout << "[MASS Node " MASS_VERSION_TAG "] Running in tunnel-only mode (:8445 listener disabled; outbound mTLS tunnel to "
+                  << (cfg.relay_endpoint.empty() ? (cfg.master_host + ":8446") : cfg.relay_endpoint) << ")\n";
+        while (running.load()) {
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+        }
+        if (telemetry_thread.joinable()) telemetry_thread.join();
+        return 0;
+    }
+
     std::cout << "[MASS Node " MASS_VERSION_TAG "] mTLS Control Listener on https://"
               << cfg.listen_host << ":" << cfg.listen_port << "\n";
     const bool ok = node_svr.listen(cfg.listen_host, cfg.listen_port);
@@ -1244,14 +1327,11 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         std::cerr << "[MASS Node] Join URI missing host or token.\n";
         return false;
     }
-    // Stage 6-0 (a): Fail-closed — ca_sha256 is MANDATORY and verified inside the TLS 1.3 handshake!
     if (clean_expected_sha.empty()) {
         std::cerr << "[MASS Node] SECURITY ERROR: Join URI is missing a valid 64-hex ca_sha256 pin. Refusing unauthenticated enrollment.\n";
         return false;
     }
 
-    // Stage 6-0 (b): Generate ECDSA P-256 keypair and PKCS#10 CSR locally on the node.
-    // node.key NEVER leaves this machine and is NEVER transmitted to Master!
     auto csr_gen = crypto::generate_node_key_and_csr(cfg.node_id);
     crypto::SecureStringGuard local_key_guard(csr_gen.key_pem);
     if (!csr_gen.ok) {
@@ -1259,7 +1339,6 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         return false;
     }
 
-    // Collect hostname/IP hints for SAN generation on Master
     const auto local_snap = collect_local_telemetry(cfg.node_id, cfg.role, cfg.advertised_ip);
     const std::string local_hostname = local_snap.hostname.empty() ? cfg.node_id : local_snap.hostname;
 
@@ -1267,8 +1346,6 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
               << "' via CSR with Master https://" << host << ":" << port << " (TLS CA pin enforced)...\n";
 
     httplib::SSLClient cli(host, port);
-    // Keep httplib's built-in system-CA check off so SSL_CTX_set_verify + SSL_CTX_set_cert_verify_callback
-    // executes our strict CA SHA-256 pin check DIRECTLY INSIDE SSL_connect() (before any HTTP bytes are sent).
     cli.enable_server_certificate_verification(false);
     cli.set_connection_timeout(10, 0);
     cli.set_read_timeout(20, 0);
@@ -1328,7 +1405,6 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         return false;
     }
 
-    // Belt-and-suspenders: also confirm response ca_crt matches the exact pinned ca_sha256
     const auto got_fp = crypto::cert_sha256_fingerprint_colon(ca_crt);
     const std::string got_hex = got_fp ? crypto::normalize_sha256_hex(*got_fp) : "";
     if (got_hex.empty() || !crypto::constant_time_equals(got_hex, clean_expected_sha)) {
@@ -1358,7 +1434,6 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
         return static_cast<bool>(ofs);
     };
 
-    // Stage 6-0 (c): Write local node.key with strict Windows PROTECTED_DACL (SYSTEM + service/owner only) / POSIX 0600
     std::string acl_err;
     if (!write_public_pem(cfg.ca_cert_path, ca_crt) ||
         !write_public_pem(cfg.cert_path, node_crt) ||

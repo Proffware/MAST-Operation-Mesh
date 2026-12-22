@@ -1,5 +1,6 @@
 #include "mass/crypto.hpp"
 #include "mass/pc_control.hpp"
+#include "mass/remote_desktop.hpp"
 #include "mass/ssa.hpp"
 
 #include <chrono>
@@ -595,7 +596,6 @@ TEST(PcControlFilesTest, FullCrudAndUnicodeTurkishPaths) {
     EXPECT_FALSE(fs::exists(utf8_to_path(file_copy)));
     EXPECT_TRUE(fs::exists(utf8_to_path(file_moved)));
 
-    // delete non-recursive fails on non-empty dir; recursive succeeds
     const auto del_nonempty = dispatch_action({
         {"action", "files.delete"},
         {"params", {{"path", sub_dir}, {"recursive", false}}}
@@ -609,7 +609,6 @@ TEST(PcControlFilesTest, FullCrudAndUnicodeTurkishPaths) {
     EXPECT_TRUE(del_rec.ok);
     EXPECT_FALSE(fs::exists(utf8_to_path(sub_dir)));
 
-    // root path deletion must be refused
 #ifdef _WIN32
     const std::string root_path = "C:\\";
 #else
@@ -707,7 +706,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
         {"params", {{"path", keep_file}, {"content", "keep"}}}
     }).ok);
 
-    // files.move D -> D/sub (overwrite: false and overwrite: true)
     for (bool ov : {false, true}) {
         const auto mv_sub = dispatch_action({
             {"action", "files.move"},
@@ -719,7 +717,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
         EXPECT_TRUE(fs::exists(utf8_to_path(keep_file)));
     }
 
-    // files.move D -> D/existing_sub (overwrite: true) must not delete existing_sub
     const auto mv_exist_sub = dispatch_action({
         {"action", "files.move"},
         {"params", {{"source", dir_d}, {"destination", existing_sub}, {"overwrite", true}}}
@@ -728,7 +725,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
     EXPECT_TRUE(fs::exists(utf8_to_path(existing_sub)));
     EXPECT_TRUE(fs::exists(utf8_to_path(keep_file)));
 
-    // files.move D -> D (overwrite: false fails; overwrite: true is safe no-op)
     const auto mv_self_no = dispatch_action({
         {"action", "files.move"},
         {"params", {{"source", dir_d}, {"destination", dir_d}, {"overwrite", false}}}
@@ -743,7 +739,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
     EXPECT_TRUE(mv_self_yes.ok);
     EXPECT_TRUE(fs::exists(utf8_to_path(keep_file)));
 
-    // files.copy D -> D/sub (overwrite: false and overwrite: true)
     for (bool ov : {false, true}) {
         const auto cp_sub = dispatch_action({
             {"action", "files.copy"},
@@ -755,7 +750,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
         EXPECT_TRUE(fs::exists(utf8_to_path(keep_file)));
     }
 
-    // files.copy file -> same file (overwrite: true) rejected with content intact
     const auto cp_self_file = dispatch_action({
         {"action", "files.copy"},
         {"params", {{"source", keep_file}, {"destination", keep_file}, {"overwrite", true}}}
@@ -765,7 +759,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
     ASSERT_TRUE(rd_keep.ok);
     EXPECT_EQ(rd_keep.output, "keep");
 
-    // files.copy file -> existing directory (overwrite: true) rejected without writing dst/filename
     const auto cp_file_over_dir = dispatch_action({
         {"action", "files.copy"},
         {"params", {{"source", keep_file}, {"destination", dir_d}, {"overwrite", true}}}
@@ -775,7 +768,6 @@ TEST(PcControlFilesTest, RejectsMoveAndCopyIntoSelfOrDescendantWithoutSideEffect
     ASSERT_TRUE(rd_keep2.ok);
     EXPECT_EQ(rd_keep2.output, "keep");
 
-    // files.copy sibling D -> D2/sub must succeed (no false positive)
     const auto cp_sibling = dispatch_action({
         {"action", "files.copy"},
         {"params", {{"source", dir_d}, {"destination", d2_sub}}}
@@ -841,7 +833,6 @@ TEST(PcControlProcessTest, ListLaunchAndKillHeadlessProcess) {
     EXPECT_FALSE(killed.invalid_request);
     EXPECT_TRUE(killed.ok) << killed.error;
 
-    // Self-PID kill must be refused
 #ifdef _WIN32
     const std::uint64_t self_pid = static_cast<std::uint64_t>(GetCurrentProcessId());
 #else
@@ -853,7 +844,6 @@ TEST(PcControlProcessTest, ListLaunchAndKillHeadlessProcess) {
     });
     EXPECT_FALSE(self_kill.ok);
 
-    // 64-bit-to-32-bit PID truncation / negative pid_t / self-PID bypass guards
     const auto kill_ffffffff = dispatch_action({
         {"action", "process.kill"},
         {"params", {{"pid", 4294967295ULL}, {"force", true}}}
@@ -917,7 +907,6 @@ TEST(PcControlShellTest, ExecutesSuccessNonZeroCwdTimeoutAndLargeOutput) {
     EXPECT_TRUE(to_res.data["timed_out"].get<bool>());
     EXPECT_LT(elapsed_ms, 8000);
 
-    // Large output (>64KB) without pipe deadlock
 #ifdef _WIN32
     const std::string big_cmd = "powershell -NoProfile -Command \"'A' * 80000\"";
 #else
@@ -1003,7 +992,6 @@ TEST(PcControlShellTest, SingleLineTurkishUtf8AndSpecialOperators) {
     EXPECT_EQ(exit_res.exit_code, 7);
 
 #ifdef _WIN32
-    // Verify no leftover mass_shell_<pid>_*.cmd files in %TEMP%
     std::error_code tmp_ec;
     const fs::path temp_dir = fs::temp_directory_path(tmp_ec);
     if (!tmp_ec && !temp_dir.empty()) {
@@ -1044,7 +1032,6 @@ TEST(PcControlDispatchValidationTest, ValidatesContractAndInvalidRequestsReturn4
     EXPECT_TRUE(j.contains("data"));
     EXPECT_FALSE(j["ok"].get<bool>());
 
-    // Safe read-only windows.list smoke test (does NOT move or close any user desktop window)
     const auto wlist = dispatch_action({{"action", "windows.list"}});
     EXPECT_FALSE(wlist.invalid_request);
     EXPECT_EQ(wlist.platform, current_platform_name());
@@ -1117,14 +1104,12 @@ TEST(PcControlV41HardeningTest, PathGuardBlocksProtectedFilesAndEnforcesAllowedR
     std::filesystem::create_directories(root_dir, ec);
     std::filesystem::create_directories(outside_dir, ec);
 
-    // Protected filenames must be blocked for write/delete even without allowed_roots
     mass::node::set_allowed_roots({});
     EXPECT_FALSE(mass::node::is_path_allowed(root_dir / "ca.key", true));
     EXPECT_FALSE(mass::node::is_path_allowed(root_dir / "license.mass", true));
     EXPECT_FALSE(mass::node::is_path_allowed(root_dir / "master.key", true));
     EXPECT_TRUE(mass::node::is_path_allowed(root_dir / "notes.txt", true));
 
-    // When allowed_roots is configured, only descendants (no .. escape) pass
     mass::node::set_allowed_roots({root_dir.string()});
     EXPECT_TRUE(mass::node::is_path_allowed(root_dir / "sub" / "ok.txt", true));
     EXPECT_FALSE(mass::node::is_path_allowed(outside_dir / "nope.txt", false));
@@ -1157,7 +1142,6 @@ TEST(PcControlV41HardeningTest, FilesRootsRespectAllowedRootsAndFilesWriteCreate
         EXPECT_TRUE(mass::node::is_path_allowed(mass::node::utf8_to_path(item.value("path", "")), false));
     }
 
-    // files.write creates parent directories automatically unless create_dirs=false
     const auto nested_file = root_dir / "nested" / "sub" / "hello.txt";
     const auto w_res = dispatch_action({
         {"action", "files.write"},
@@ -1376,7 +1360,6 @@ TEST(PcControlExpandedSsaToolsTest, SystemNetworkDesktopAndSecurityGuards) {
     EXPECT_LE(top_res.data["top_processes"].size(), 5u);
     EXPECT_GE(top_res.data.value("total_processes", 0u), 1u);
 
-    // Verify backward-compatible 3-key schema on process.list when detailed=false
     const auto plist_compat = dispatch_action({{"action", "process.list"}, {"params", {{"limit", 5}}}});
     ASSERT_TRUE(plist_compat.ok);
     ASSERT_FALSE(plist_compat.data["processes"].empty());
@@ -1402,7 +1385,6 @@ TEST(PcControlExpandedSsaToolsTest, SystemNetworkDesktopAndSecurityGuards) {
     ASSERT_TRUE(mon_res.ok);
     EXPECT_GE(mon_res.data.value("count", 0u), 1u);
 
-    // Input validation & injection prevention checks
     EXPECT_TRUE(dispatch_action({
         {"action", "system.open_url"},
         {"params", {{"url", "javascript:alert(1)"}}}
@@ -1474,4 +1456,30 @@ TEST(PcControlTest, V5WebJsonAndContextRamGuard) {
     if (chk.clamped) {
         EXPECT_FALSE(chk.warning.empty());
     }
+}
+
+TEST(RemoteDesktopTileTest, DirtyTileDiffEmitsZeroOnStaticAndSingleTileOnOnePixelChange) {
+    mass::node::DesktopTileDiffEngine engine(64);
+    const int w = 130; // odd resolution tests boundary tile clamping
+    const int h = 70;
+    std::vector<uint8_t> buf(static_cast<std::size_t>(w * h * 4), 0x20);
+
+    const auto f1 = engine.compute_dirty_tiles(buf.data(), w, h, 4);
+    ASSERT_EQ(f1.size(), 6u);
+    EXPECT_EQ(f1.back().width, 2);
+    EXPECT_EQ(f1.back().height, 6);
+
+    const auto f2 = engine.compute_dirty_tiles(buf.data(), w, h, 4);
+    EXPECT_TRUE(f2.empty());
+
+    buf[10 * w * 4 + 5 * 4] = 0xFF;
+    const auto f3 = engine.compute_dirty_tiles(buf.data(), w, h, 4);
+    ASSERT_EQ(f3.size(), 1u);
+    EXPECT_EQ(f3[0].x, 0);
+    EXPECT_EQ(f3[0].y, 0);
+    EXPECT_EQ(f3[0].width, 64);
+    EXPECT_EQ(f3[0].height, 64);
+
+    const auto f4 = engine.compute_dirty_tiles(buf.data(), w, h, 4, true);
+    EXPECT_EQ(f4.size(), 6u);
 }

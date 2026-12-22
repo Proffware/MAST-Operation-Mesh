@@ -364,7 +364,6 @@ std::string run_capture_stdout(const std::vector<std::string>& args) {
     return out;
 }
 
-// Persistent `xdotool -` stdin pipe avoids per-event process spawn overhead without invoking a shell.
 class PersistentXdotool {
 public:
     bool send_line(const std::string& line) {
@@ -1070,7 +1069,6 @@ void stream_desktop_mjpeg(
         }
     }
 #else
-    // ffmpeg x11grab -> MJPEG pipe:1 with minimal buffering
     if (!is_wayland_session() && command_exists("ffmpeg")) {
         const std::string display_base = sanitize_x11_display(std::getenv("DISPLAY"));
         const std::string display = display_base + "+" + std::to_string(mon.x) + "," + std::to_string(mon.y);
@@ -1126,7 +1124,6 @@ void stream_desktop_mjpeg(
             auto frames = extract_jpeg_frames_from_buffer(accum);
             if (!frames.empty()) {
                 emitted_any = true;
-                // Drop older frames in the burst to keep latency low
                 if (!on_frame(frames.back())) {
                     aborted = true;
                     break;
@@ -1291,7 +1288,6 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
     static const bool has_ydotool = command_exists("ydotool");
     static const bool has_wtype   = command_exists("wtype");
 
-    // Persistent `xdotool -` pipe for pointer/key events
     if (!is_wayland_session() && has_xdotool) {
         res.backend = "xdotool-pipe";
         std::string line;
@@ -1328,7 +1324,6 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
             }
             line = "key " + k;
         } else if (ev.type == "text" && !ev.text.empty()) {
-            // Text typing uses direct execvp xdotool without invoking a shell
             res.ok = run_exec_quiet({"xdotool", "type", "--clearmodifiers", "--delay", "5", "--", ev.text});
             if (!res.ok) res.error = "xdotool type failed";
             return res;
@@ -1342,7 +1337,6 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
         return res;
     }
 
-    // Wayland fallback (direct execvp, zero shell invocation)
     if (has_ydotool || has_wtype) {
         if (ev.type == "text" && !ev.text.empty() && has_wtype) {
             res.backend = "wtype";
@@ -1385,6 +1379,144 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
     res.error = "No input injection backend found (install xdotool, ydotool, or wtype)";
     return res;
 #endif
+}
+
+
+DesktopTileDiffEngine::DesktopTileDiffEngine(int tile_size)
+    : tile_size_(std::clamp(tile_size, 16, 256)) {}
+
+void DesktopTileDiffEngine::reset() {
+    last_w_ = 0;
+    last_h_ = 0;
+    cols_ = 0;
+    rows_ = 0;
+    prev_hashes_.clear();
+}
+
+std::vector<DirtyTileRect> DesktopTileDiffEngine::compute_dirty_tiles(
+    const uint8_t* pixels,
+    int width,
+    int height,
+    int bytes_per_pixel,
+    bool force_keyframe) {
+    std::vector<DirtyTileRect> dirty;
+    if (!pixels || width <= 0 || height <= 0 || (bytes_per_pixel != 3 && bytes_per_pixel != 4)) {
+        return dirty;
+    }
+    const int cols = (width + tile_size_ - 1) / tile_size_;
+    const int rows = (height + tile_size_ - 1) / tile_size_;
+    const bool need_full = force_keyframe || width != last_w_ || height != last_h_ ||
+                           cols != cols_ || rows != rows_ ||
+                           prev_hashes_.size() != static_cast<std::size_t>(cols * rows);
+    if (need_full) {
+        last_w_ = width;
+        last_h_ = height;
+        cols_ = cols;
+        rows_ = rows;
+        prev_hashes_.assign(static_cast<std::size_t>(cols * rows), 0);
+    }
+
+    const std::size_t stride = static_cast<std::size_t>(width) * static_cast<std::size_t>(bytes_per_pixel);
+    for (int ry = 0; ry < rows; ++ry) {
+        const int ty = ry * tile_size_;
+        const int th = std::min(tile_size_, height - ty);
+        for (int rx = 0; rx < cols; ++rx) {
+            const int tx = rx * tile_size_;
+            const int tw = std::min(tile_size_, width - tx);
+            const std::size_t row_bytes = static_cast<std::size_t>(tw) * static_cast<std::size_t>(bytes_per_pixel);
+
+            std::uint64_t h = 14695981039346656037ULL;
+            for (int y = 0; y < th; ++y) {
+                const uint8_t* row_ptr = pixels + static_cast<std::size_t>(ty + y) * stride +
+                                         static_cast<std::size_t>(tx) * static_cast<std::size_t>(bytes_per_pixel);
+                for (std::size_t i = 0; i < row_bytes; ++i) {
+                    h ^= static_cast<std::uint64_t>(row_ptr[i]);
+                    h *= 1099511628211ULL;
+                }
+            }
+            const std::size_t idx = static_cast<std::size_t>(ry * cols + rx);
+            if (need_full || prev_hashes_[idx] != h) {
+                prev_hashes_[idx] = h;
+                dirty.push_back(DirtyTileRect{tx, ty, tw, th, h});
+            }
+        }
+    }
+    return dirty;
+}
+
+CursorState get_cursor_state(int monitor_index) {
+    CursorState st;
+    const MonitorInfo mon = resolve_monitor(monitor_index);
+#ifdef _WIN32
+    CURSORINFO ci{};
+    ci.cbSize = sizeof(ci);
+    if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING)) {
+        st.x = static_cast<int>(ci.ptScreenPos.x) - mon.x;
+        st.y = static_cast<int>(ci.ptScreenPos.y) - mon.y;
+        st.visible = (st.x >= 0 && st.y >= 0 && st.x < mon.width && st.y < mon.height);
+    }
+#else
+    (void)mon;
+#endif
+    return st;
+}
+
+void stream_desktop_tiles(
+    int fps,
+    int quality,
+    const std::function<bool(const DesktopTilePacket&)>& on_packet,
+    int monitor_index) {
+    const int max_fps = std::clamp(fps, 1, 30);
+    const int base_q = std::clamp(quality, 25, 95);
+    int cur_fps = max_fps;
+    int cur_q = base_q;
+    bool first = true;
+    std::vector<uint8_t> last_jpeg_hash_bytes;
+
+    while (true) {
+        const auto t0 = std::chrono::steady_clock::now();
+        DesktopFrame f = capture_desktop_jpeg(cur_q, monitor_index);
+        if (!f.ok || f.jpeg_bytes.size() > kMaxDesktopFrameBytes) {
+            DesktopTilePacket err_pkt;
+            err_pkt.ok = false;
+            err_pkt.error = f.ok ? "Captured frame exceeds 2 MB cap" : f.error;
+            if (!on_packet(err_pkt)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            continue;
+        }
+
+        const bool unchanged = !first && f.jpeg_bytes == last_jpeg_hash_bytes;
+        DesktopTilePacket pkt;
+        pkt.ok = true;
+        pkt.keyframe = first;
+        pkt.width = f.width;
+        pkt.height = f.height;
+        pkt.quality_used = cur_q;
+        pkt.cursor = get_cursor_state(monitor_index);
+        if (!unchanged) {
+            last_jpeg_hash_bytes = f.jpeg_bytes;
+            pkt.tiles.push_back(DesktopTileUpdate{0, 0, f.width, f.height, std::move(f.jpeg_bytes)});
+            first = false;
+        }
+
+        if (!on_packet(pkt)) break;
+
+        const auto send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        const int target_ms = 1000 / std::max(1, cur_fps);
+        if (send_ms > target_ms + 80) {
+            cur_q = std::max(35, cur_q - 8);
+            cur_fps = std::max(2, cur_fps - 2);
+        } else if (send_ms < target_ms / 2 && cur_q < base_q) {
+            cur_q = std::min(base_q, cur_q + 4);
+            cur_fps = std::min(max_fps, cur_fps + 1);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - t0;
+        const auto period = std::chrono::milliseconds(1000 / std::max(1, cur_fps));
+        if (elapsed < period) {
+            std::this_thread::sleep_for(period - elapsed);
+        }
+    }
 }
 
 } // namespace mass::node
