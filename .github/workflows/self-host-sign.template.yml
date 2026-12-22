@@ -1,0 +1,178 @@
+name: Self-Host Sign & Re-Publish MAST
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: 'Official upstream release tag (e.g. EUS-7.0-rc7)'
+        required: true
+        type: string
+      upstream_pubkey_path:
+        description: 'Path to your pinned official Ed25519 release public key file'
+        required: false
+        default: 'keys/official_release_ed25519.pub'
+        type: string
+      signing_backend:
+        description: 'Signing backend (azure-trusted-signing or pfx)'
+        required: true
+        default: 'azure-trusted-signing'
+        type: choice
+        options:
+          - azure-trusted-signing
+          - pfx
+      publish_release:
+        description: 'Publish signed artifacts to this repository release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      sums_sha256: ${{ steps.verify.outputs.sums_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download & verify upstream artifacts (zero secrets mounted)
+        id: verify
+        env:
+          UPSTREAM_REPO: 'Proffware/MAST-Operation-Mesh'
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+          UPSTREAM_PUBKEY_PATH: ${{ inputs.upstream_pubkey_path }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "${UPSTREAM_PUBKEY_PATH}" ]; then
+            echo "ERROR: Pinned Ed25519 public key not found at '${UPSTREAM_PUBKEY_PATH}'." >&2
+            echo "No placeholder key is committed. Add your verified official release public key before running." >&2
+            exit 1
+          fi
+          STAGE="${RUNNER_TEMP}/upstream"
+          mkdir -p "${STAGE}"
+          BASE="https://github.com/${UPSTREAM_REPO}/releases/download/${UPSTREAM_TAG}"
+          for f in SHA256SUMS.txt SHA256SUMS.txt.sig mass-backend-windows-x64.zip Mast-Operation-Mesh-Installer.exe; do
+            curl -fsSL "${BASE}/${f}" -o "${STAGE}/${f}"
+          done
+          ./scripts/verify_release.sh \
+            --sums "${STAGE}/SHA256SUMS.txt" \
+            --sig "${STAGE}/SHA256SUMS.txt.sig" \
+            --pubkey "${UPSTREAM_PUBKEY_PATH}" \
+            --dir "${STAGE}"
+          echo "sums_sha256=$(sha256sum "${STAGE}/SHA256SUMS.txt" | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-unsigned-windows
+          path: ${{ runner.temp }}/upstream/*
+          if-no-files-found: error
+
+  sign-and-publish:
+    needs: verify-upstream
+    runs-on: windows-latest
+    environment: signing
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-unsigned-windows
+          path: ${{ runner.temp }}/sign-in
+      - name: Re-verify SHA256SUMS digest before touching secrets
+        shell: pwsh
+        env:
+          EXPECTED_SUMS_SHA: ${{ needs.verify-upstream.outputs.sums_sha256 }}
+        run: |
+          $actual = (Get-FileHash -LiteralPath "$env:RUNNER_TEMP\sign-in\SHA256SUMS.txt" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:EXPECTED_SUMS_SHA.ToLowerInvariant()) {
+            throw "Verified artifact digest mismatch — aborting before signing."
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'extract'
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\sign-in\mass-backend-windows-x64.zip" -DestinationPath $extract -Force
+          Copy-Item "$env:RUNNER_TEMP\sign-in\Mast-Operation-Mesh-Installer.exe" (Join-Path $extract 'Mast-Operation-Mesh-Installer.exe') -Force
+      - name: Sign binaries with PFX (when signing_backend == pfx)
+        if: inputs.signing_backend == 'pfx'
+        shell: pwsh
+        env:
+          SELFHOST_SIGN_PFX_B64: ${{ secrets.SELFHOST_SIGN_PFX_B64 }}
+          SELFHOST_SIGN_PFX_PASS: ${{ secrets.SELFHOST_SIGN_PFX_PASS }}
+        run: |
+          if (-not $env:SELFHOST_SIGN_PFX_B64) { throw "SELFHOST_SIGN_PFX_B64 secret missing" }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'selfhost-code-sign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SELFHOST_SIGN_PFX_B64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $targets = @(
+            (Get-ChildItem "$env:RUNNER_TEMP\extract" -Recurse -Filter 'Mast-Operation-Mesh-Installer.exe' | Select-Object -First 1).FullName,
+            (Get-ChildItem "$env:RUNNER_TEMP\extract" -Recurse -Filter 'mass_master.exe' | Select-Object -First 1).FullName,
+            (Get-ChildItem "$env:RUNNER_TEMP\extract" -Recurse -Filter 'mass_node.exe' | Select-Object -First 1).FullName,
+            (Get-ChildItem "$env:RUNNER_TEMP\extract" -Recurse -Filter 'mass-cli.exe' | Select-Object -First 1).FullName
+          )
+          foreach ($exe in $targets) {
+            if (-not $exe -or -not (Test-Path $exe)) { continue }
+            & $signtool.FullName sign /fd SHA256 /tr https://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:SELFHOST_SIGN_PFX_PASS $exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $exe" }
+            & $signtool.FullName verify /pa $exe
+            if ($LASTEXITCODE -ne 0) { throw "Authenticode verify failed for $exe" }
+          }
+      - name: Securely remove temporary PFX
+        if: always() && inputs.signing_backend == 'pfx'
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'selfhost-code-sign.pfx'
+          if (Test-Path $pfxPath) {
+            $len = (Get-Item $pfxPath).Length
+            $zeros = New-Object byte[] $len
+            [IO.File]::WriteAllBytes($pfxPath, $zeros)
+            Remove-Item $pfxPath -Force
+          }
+      - name: Sign binaries with Azure Artifact Signing (OIDC)
+        if: inputs.signing_backend == 'azure-trusted-signing'
+        uses: azure/trusted-signing-action@v0.5.1
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE }}
+          files-folder: ${{ runner.temp }}\extract
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: https://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Repackage, regenerate SHA256SUMS, and sign V7.1 update manifest
+        shell: pwsh
+        env:
+          SELFHOST_ED25519_PRIVATE_KEY_B64: ${{ secrets.SELFHOST_ED25519_PRIVATE_KEY_B64 }}
+          UPSTREAM_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'signed-out'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $signedInstaller = Join-Path $env:RUNNER_TEMP 'extract\Mast-Operation-Mesh-Installer.exe'
+          Move-Item $signedInstaller "$outDir\Mast-Operation-Mesh-Installer.exe" -Force
+          Compress-Archive -Path "$env:RUNNER_TEMP\extract\*" -DestinationPath "$outDir\mass-backend-windows-x64.zip" -Force
+          $sumsLines = @()
+          foreach ($f in (Get-ChildItem $outDir -File | Sort-Object Name)) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sumsLines += "$h  $($f.Name)"
+          }
+          $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
+          ($sumsLines -join "`n") + "`n" | Set-Content -Path $sumsPath -NoNewline -Encoding ascii
+          if ($env:SELFHOST_ED25519_PRIVATE_KEY_B64) {
+            $keyPath = Join-Path $env:RUNNER_TEMP 'selfhost-ed25519.pem'
+            [IO.File]::WriteAllBytes($keyPath, [Convert]::FromBase64String($env:SELFHOST_ED25519_PRIVATE_KEY_B64))
+            openssl pkeyutl -sign -inkey $keyPath -rawin -in $sumsPath -out "$outDir\SHA256SUMS.txt.sig"
+            Remove-Item $keyPath -Force
+          }
+      - name: Publish signed release to fork
+        if: inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.upstream_tag }}
+        shell: bash
+        run: |
+          gh release view "${TAG}" >/dev/null 2>&1 \
+            && gh release upload "${TAG}" "${RUNNER_TEMP}/signed-out/"* --clobber \
+            || gh release create "${TAG}" "${RUNNER_TEMP}/signed-out/"* --title "Self-Signed MAST ${TAG}"

@@ -116,3 +116,12 @@ If Windows Defender flags an unsigned or newly signed release binary:
    - `mass_node.exe`
 4. State that the file is open-source software under GNU AGPLv3 and provide the GitHub Release URL and source repository link (`https://github.com/Proffware/MAST-Operation-Mesh`).
 5. Microsoft reviews submissions at no cost and updates Defender definitions when verified clean.
+
+---
+
+## 6. Self-Hosted Re-Signing & Reproducible Builds
+
+For organizations that want to verify official unsigned releases offline and re-sign Windows binaries with their own Azure Artifact Signing account or internal PFX/PKI certificate, see:
+- [`docs/REPRODUCIBLE_BUILDS.md`](REPRODUCIBLE_BUILDS.md)
+- [`.github/workflows/self-host-sign.template.yml`](../.github/workflows/self-host-sign.template.yml)
+- `scripts/verify_release.sh` & `scripts/verify_release.ps1`

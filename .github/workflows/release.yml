@@ -369,6 +369,58 @@ jobs:
             printf '%s' "${MASS_RELEASE_SIGNING_KEY_B64}" | base64 -d > "${SIGN_KEY}"
             chmod 600 "${SIGN_KEY}"
             openssl pkeyutl -sign -inkey "${SIGN_KEY}" -rawin -in "${REL}/SHA256SUMS.txt" -out "${REL}/SHA256SUMS.txt.sig"
+            python3 - "${VER}" "${TAG}" "${REPO}" "${REL}" "${SIGN_KEY}" <<'V71EOF'
+          import base64, datetime, hashlib, json, os, subprocess, sys, tempfile
+          ver, tag, repo, rel_dir, key_path = sys.argv[1:6]
+          exp = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=90)).strftime("%Y-%m-%dT%H:%M:%SZ")
+          targets = [
+              ("mass-backend-windows-x64.zip", "windows", "x86_64"),
+              ("mass-backend-linux-x64.tar.gz", "linux", "x86_64"),
+              ("mass-backend-linux-arm64.tar.gz", "linux", "arm64"),
+          ]
+          manifests = []
+          for fname, plat, arch in targets:
+              p = os.path.join(rel_dir, fname)
+              if not os.path.isfile(p):
+                  continue
+              h = hashlib.sha256()
+              with open(p, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              digest = h.hexdigest().lower()
+              preimage = (
+                  f"MAST-AGENT-UPDATE-V7.1\n"
+                  f"product_id=mast-operation-mesh\n"
+                  f"version={ver}\n"
+                  f"platform={plat}\n"
+                  f"arch={arch}\n"
+                  f"sha256={digest}\n"
+                  f"expires_at={exp}"
+              ).encode("utf-8")
+              with tempfile.NamedTemporaryFile(delete=False) as msg_f, tempfile.NamedTemporaryFile(delete=False) as sig_f:
+                  msg_f.write(preimage)
+                  msg_path, sig_path = msg_f.name, sig_f.name
+              try:
+                  subprocess.check_call(["openssl", "pkeyutl", "-sign", "-inkey", key_path, "-rawin", "-in", msg_path, "-out", sig_path])
+                  sig_b64 = base64.b64encode(open(sig_path, "rb").read()).decode("ascii")
+              finally:
+                  for tp in (msg_path, sig_path):
+                      if os.path.exists(tp):
+                          os.unlink(tp)
+              manifests.append({
+                  "product_id": "mast-operation-mesh",
+                  "version": ver,
+                  "platform": plat,
+                  "arch": arch,
+                  "sha256": digest,
+                  "expires_at": exp,
+                  "download_url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+                  "ed25519_sig_b64": sig_b64,
+              })
+          with open(os.path.join(rel_dir, "update-manifests-v7.1.json"), "w", encoding="utf-8") as out:
+              json.dump({"product_id": "mast-operation-mesh", "version": ver, "manifests": manifests}, out, indent=2)
+              out.write("\n")
+          V71EOF
             rm -f "${SIGN_KEY}"
           fi
 
