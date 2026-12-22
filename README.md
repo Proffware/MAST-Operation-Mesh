@@ -6,7 +6,7 @@
 [![Security Policy](https://img.shields.io/badge/Security-THREAT__MODEL.md-brightgreen)](THREAT_MODEL.md)
 [![Reproducible Builds](https://img.shields.io/badge/Supply_Chain-Reproducible_%26_Verifiable-informational)](docs/REPRODUCIBLE_BUILDS.md)
 
-**Mast Operation Mesh V7.0.0 (`EUS-7.0-rc7`)** is a free, open-source (**GNU AGPLv3**), self-hosted remote monitoring, management (RMM), and local AI orchestration platform built in **C++20** with **SQLite WAL**.
+**Mast Operation Mesh V7.0.0 (`EUS-7.0-rc8`)** is a free, open-source (**GNU AGPLv3**), self-hosted remote monitoring, management (RMM), and local AI orchestration platform built in **C++20** with **SQLite WAL**.
 
 - **No license keys. No subscriptions. No device limits. No phone-home telemetry.**
 - Runs completely offline on your LAN, homelab, WireGuard/Tailscale VPN, or optional zero-knowledge `mass_relay` opaque TLS passthrough relay.
