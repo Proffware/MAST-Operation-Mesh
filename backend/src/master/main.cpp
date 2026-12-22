@@ -68,7 +68,6 @@ int main(int argc, char* argv[]) {
 #endif
     };
 
-    // Load unified ConfigStore (Precedence: Saved User Setting in config.json > Env Var > Schema Default)
     {
         mass::config::ConfigStore boot_cfg("config.json");
         boot_cfg.load();
@@ -98,7 +97,6 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Legacy env flags that map invert/special semantics (CLI flags below still override for test harnesses)
     if (read_env_opt("MASS_ALLOW_SHARED_NODE_CERT") == "1") cfg.enforce_node_cert_cn = false;
     if (const std::string ar = read_env_opt("MASS_ATTESTATION_ROOTS"); !ar.empty()) {
         cfg.attestation_roots_path = ar;
@@ -115,6 +113,19 @@ int main(int argc, char* argv[]) {
         if (arg == "--port") cfg.portal_port = std::stoi(next());
         else if (arg == "--bind") cfg.bind_host = next();
         else if (arg == "--node-port") cfg.node_mtls_port = std::stoi(next());
+        else if (arg == "--tunnel-port") cfg.tunnel_port = std::stoi(next());
+        else if (arg == "--trusted-relay-ips") {
+            cfg.trusted_relay_ips.clear();
+            std::string cur;
+            for (char ch : next()) {
+                if (ch == ',' || ch == ';') {
+                    if (!cur.empty()) { cfg.trusted_relay_ips.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.trusted_relay_ips.push_back(cur);
+        }
         else if (arg == "--db") cfg.db_path = next();
         else if (arg == "--license") (void)next(); // Deprecated no-op: silently ignored (free & open source, no license key)
         else if (arg == "--pubkey") (void)next();  // Deprecated no-op: silently ignored

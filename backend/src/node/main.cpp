@@ -39,6 +39,8 @@ struct NodeConfig {
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
     std::vector<std::string> ai_endpoints;
+    std::string transport_mode = "auto"; // auto | direct | tunnel-only
+    std::string relay_endpoint;          // optional host:port for outbound mTLS tunnel
 };
 
 int run_node_daemon(const NodeConfig& cfg);
@@ -94,7 +96,6 @@ int main(int argc, char* argv[]) {
     std::string update_pubkey_path;
     bool enroll_only = false;
 
-    // Parse environment variables BEFORE CLI flags so explicit CLI flags always take precedence
 #ifdef _WIN32
     {
         char* env_cs = nullptr;
@@ -148,6 +149,8 @@ int main(int argc, char* argv[]) {
         else if (arg == "--enroll-only") enroll_only = true;
         else if (arg == "--master-host") cfg.master_host = next();
         else if (arg == "--master-port") cfg.master_mtls_port = std::stoi(next());
+        else if (arg == "--transport-mode") cfg.transport_mode = next();
+        else if (arg == "--relay" || arg == "--tunnel-endpoint") cfg.relay_endpoint = next();
         else if (arg == "--listen-host") cfg.listen_host = next();
         else if (arg == "--port") cfg.listen_port = std::stoi(next());
         else if (arg == "--ip") cfg.advertised_ip = next();

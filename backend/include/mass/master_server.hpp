@@ -25,6 +25,8 @@ struct MasterConfig {
   std::string bind_host = "0.0.0.0";
   int portal_port = 6277;        // Android Portal HTTPS (TLS 1.3)
   int node_mtls_port = 8444;     // Node Daemon mTLS (TLS 1.3)
+  int tunnel_port = 0;           // Optional NAT-friendly mTLS tunnel listener (0 = disabled, e.g. 8446)
+  std::vector<std::string> trusted_relay_ips; // Verified relay IPs allowed to send PROXY v2 headers
   bool enable_discovery = false; // Opt-in UDP LAN discovery on portal_port
   std::string db_path = "mass_state.db";
   std::string server_cert_path = "certs/master.crt";
@@ -168,7 +170,6 @@ bool send_wol_magic_packet(const std::string &mac_str,
                            const std::string &subnet_ip_hint = "");
 LocalNetworkIdentity detect_local_network_identity();
 
-// Opt-in UDP LAN discovery responder.
 void run_opt_in_lan_discovery(int udp_port, int portal_port,
                               std::atomic<bool> &running);
 
