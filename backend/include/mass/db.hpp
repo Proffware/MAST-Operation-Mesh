@@ -57,6 +57,49 @@ enum class NodeRegisterResult {
     DbError
 };
 
+struct JoinTokenSpec {
+    int ttl_seconds = 600;
+    std::string bound_node_id;
+    bool allow_reenroll = false;
+    std::int64_t org_id = 1;
+    std::int64_t client_id = 1;
+    std::int64_t site_id = 1;
+    std::int64_t group_id = 1;
+    std::string created_by;
+};
+
+struct JoinTokenMeta {
+    std::string id;
+    std::string bound_node_id;
+    bool allow_reenroll = false;
+    std::int64_t org_id = 1;
+    std::int64_t client_id = 1;
+    std::int64_t site_id = 1;
+    std::int64_t group_id = 1;
+    std::string created_by;
+    std::int64_t created_at = 0;
+    std::int64_t expires_at = 0;
+    bool revoked = false;
+};
+
+struct ConsumedJoinToken {
+    std::string id;
+    std::string bound_node_id;
+    bool allow_reenroll = false;
+    std::int64_t org_id = 1;
+    std::int64_t client_id = 1;
+    std::int64_t site_id = 1;
+    std::int64_t group_id = 1;
+    std::string created_by;
+};
+
+struct RevokedCertRecord {
+    std::string serial;
+    std::string node_id;
+    std::int64_t revoked_at = 0;
+    std::string reason;
+};
+
 class Database {
 public:
     explicit Database(const std::filesystem::path& db_path);
@@ -78,19 +121,29 @@ public:
                                        const std::string& label = "DynaMicPlato");
     bool revoke_ide_client();
 
-    // Shared via SQLite so mass-cli and mass_master stay synchronized
     bool store_pair_code(const std::string& code, int ttl_seconds = 60);
     bool consume_pair_code(const std::string& code, int max_failed_attempts = 5);
 
-    // Single-use node enrollment tokens (10-minute default TTL, 5-attempt lockout, optional bound_node_id & re-enroll approval)
     bool store_node_join_token(const std::string& token, int ttl_seconds = 600,
                                const std::string& bound_node_id = "",
                                bool allow_reenroll = false);
+    bool store_node_join_token_scoped(const std::string& token,
+                                      const JoinTokenSpec& spec,
+                                      std::string* out_token_id = nullptr);
     bool consume_node_join_token(const std::string& token, int max_failed_attempts = 5,
                                  const std::string& requested_node_id = "",
                                  bool* out_allow_reenroll = nullptr);
+    bool consume_node_join_token_scoped(const std::string& token,
+                                        int max_failed_attempts,
+                                        const std::string& requested_node_id,
+                                        ConsumedJoinToken* out_consumed);
+    std::vector<JoinTokenMeta> list_active_join_tokens(std::int64_t client_scope_id = 0);
+    bool revoke_node_join_token(const std::string& token_id, std::int64_t client_scope_id = 0);
 
-    // Unlimited node registration (no device limit; deprecated second arg ignored for API compatibility)
+    bool revoke_cert(const std::string& serial, const std::string& node_id, const std::string& reason = "");
+    bool is_cert_revoked(const std::string& serial);
+    std::vector<RevokedCertRecord> list_revoked_certs();
+
     NodeRegisterResult register_or_update_node(const NodeRecord& node, int deprecated_max_nodes = 0);
     std::vector<NodeRecord> list_nodes();
     std::optional<NodeRecord> get_node(const std::string& node_id);

@@ -1,0 +1,32 @@
+services:
+  mast-master:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mast-master
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MAST_DATA_DIR: /var/lib/mast
+      MAST_BIND_HOST: ${MAST_BIND_HOST:-0.0.0.0}
+      MAST_PORTAL_PORT: ${MAST_PORTAL_PORT:-6277}
+      MAST_WEBUI_PORT: ${MAST_WEBUI_PORT:-6280}
+      MAST_MTLS_PORT: ${MAST_MTLS_PORT:-8444}
+      MAST_TUNNEL_PORT: ${MAST_TUNNEL_PORT:-0}
+      MAST_WEBUI_BIND_HOST: ${MAST_WEBUI_BIND_HOST:-0.0.0.0}
+      MAST_CERT_SAN_IPS: ${MAST_CERT_SAN_IPS:-127.0.0.1}
+    ports:
+      - "${MAST_PORTAL_PORT:-6277}:${MAST_PORTAL_PORT:-6277}"
+      - "${MAST_WEBUI_PORT:-6280}:${MAST_WEBUI_PORT:-6280}"
+      - "${MAST_MTLS_PORT:-8444}:${MAST_MTLS_PORT:-8444}"
+    volumes:
+      - mast_data:/var/lib/mast
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mast_data:

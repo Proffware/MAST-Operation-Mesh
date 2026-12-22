@@ -72,7 +72,23 @@ bool Database::init_schema() {
             expires_at INTEGER NOT NULL,
             failed_attempts INTEGER NOT NULL DEFAULT 0,
             bound_node_id TEXT NOT NULL DEFAULT '',
-            allow_reenroll INTEGER NOT NULL DEFAULT 0
+            allow_reenroll INTEGER NOT NULL DEFAULT 0,
+            id TEXT NOT NULL DEFAULT '',
+            token_hash TEXT NOT NULL DEFAULT '',
+            bound_org_id INTEGER NOT NULL DEFAULT 1,
+            bound_client_id INTEGER NOT NULL DEFAULT 1,
+            bound_site_id INTEGER NOT NULL DEFAULT 1,
+            bound_group_id INTEGER NOT NULL DEFAULT 1,
+            created_by TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL DEFAULT 0,
+            revoked_at INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS revoked_certs (
+            serial TEXT PRIMARY KEY,
+            node_id TEXT NOT NULL,
+            revoked_at INTEGER NOT NULL DEFAULT (unixepoch('now')),
+            reason TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS nodes (
@@ -115,7 +131,6 @@ bool Database::init_schema() {
         return false;
     }
 
-    // Best-effort schema migration for existing mass_state.db files (fails silently if column exists)
     sqlite3_exec(
         db_.get(),
         "ALTER TABLE nodes ADD COLUMN mac_address TEXT NOT NULL DEFAULT '';",
@@ -131,6 +146,46 @@ bool Database::init_schema() {
     sqlite3_exec(
         db_.get(),
         "ALTER TABLE node_join_tokens ADD COLUMN allow_reenroll INTEGER NOT NULL DEFAULT 0;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN id TEXT NOT NULL DEFAULT '';",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN token_hash TEXT NOT NULL DEFAULT '';",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN bound_org_id INTEGER NOT NULL DEFAULT 1;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN bound_client_id INTEGER NOT NULL DEFAULT 1;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN bound_site_id INTEGER NOT NULL DEFAULT 1;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN bound_group_id INTEGER NOT NULL DEFAULT 1;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN created_by TEXT NOT NULL DEFAULT '';",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "ALTER TABLE node_join_tokens ADD COLUMN revoked_at INTEGER NOT NULL DEFAULT 0;",
+        nullptr, nullptr, nullptr);
+    sqlite3_exec(
+        db_.get(),
+        "DELETE FROM node_join_tokens WHERE token_hash = '' OR expires_at <= unixepoch('now');",
         nullptr, nullptr, nullptr);
     return true;
 }
@@ -269,7 +324,6 @@ bool Database::consume_pair_code(const std::string& code, int max_failed_attempt
         }
     }
     if (matched_code.empty()) {
-        // Count failed guesses globally across active codes and burn any code reaching the limit.
         sqlite3_exec(db_.get(),
             "UPDATE pair_codes SET failed_attempts = failed_attempts + 1 WHERE expires_at > unixepoch('now');",
             nullptr, nullptr, nullptr);
@@ -291,55 +345,101 @@ bool Database::consume_pair_code(const std::string& code, int max_failed_attempt
 bool Database::store_node_join_token(const std::string& token, int ttl_seconds,
                                      const std::string& bound_node_id,
                                      bool allow_reenroll) {
+    JoinTokenSpec spec;
+    spec.ttl_seconds = ttl_seconds;
+    spec.bound_node_id = bound_node_id;
+    spec.allow_reenroll = allow_reenroll;
+    return store_node_join_token_scoped(token, spec, nullptr);
+}
+
+bool Database::store_node_join_token_scoped(const std::string& token,
+                                            const JoinTokenSpec& spec,
+                                            std::string* out_token_id) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || token.empty()) return false;
 
-    const int ttl = (ttl_seconds > 0) ? ttl_seconds : 600;
+    const int ttl = (spec.ttl_seconds > 0) ? spec.ttl_seconds : 600;
+    const std::string tok_hash = crypto::sha256_hex(token);
+    if (tok_hash.size() != 64) return false;
+    const std::string tok_id = "jt_" + crypto::generate_nonce_hex(8);
+    if (tok_id.size() <= 3) return false;
+
     sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
                  nullptr, nullptr, nullptr);
 
     auto stmt = prepare(db_.get(),
-        "INSERT OR REPLACE INTO node_join_tokens (token, expires_at, failed_attempts, bound_node_id, allow_reenroll) "
-        "VALUES (?, unixepoch('now') + ?, 0, ?, ?);");
+        "INSERT OR REPLACE INTO node_join_tokens "
+        "(token, token_hash, id, expires_at, failed_attempts, bound_node_id, allow_reenroll, "
+        " bound_org_id, bound_client_id, bound_site_id, bound_group_id, created_by, created_at, revoked_at) "
+        "VALUES (?, ?, ?, unixepoch('now') + ?, 0, ?, ?, ?, ?, ?, ?, ?, unixepoch('now'), 0);");
     if (!stmt) return false;
-    sqlite3_bind_text(stmt.get(), 1, token.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt.get(), 2, ttl);
-    sqlite3_bind_text(stmt.get(), 3, bound_node_id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt.get(), 4, allow_reenroll ? 1 : 0);
-    return sqlite3_step(stmt.get()) == SQLITE_DONE;
+    sqlite3_bind_text(stmt.get(), 1, tok_hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 2, tok_hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 3, tok_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt.get(), 4, ttl);
+    sqlite3_bind_text(stmt.get(), 5, spec.bound_node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt.get(), 6, spec.allow_reenroll ? 1 : 0);
+    sqlite3_bind_int64(stmt.get(), 7, spec.org_id > 0 ? spec.org_id : 1);
+    sqlite3_bind_int64(stmt.get(), 8, spec.client_id > 0 ? spec.client_id : 1);
+    sqlite3_bind_int64(stmt.get(), 9, spec.site_id > 0 ? spec.site_id : 1);
+    sqlite3_bind_int64(stmt.get(), 10, spec.group_id > 0 ? spec.group_id : 1);
+    sqlite3_bind_text(stmt.get(), 11, spec.created_by.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) return false;
+    if (out_token_id) *out_token_id = tok_id;
+    return true;
 }
 
 bool Database::consume_node_join_token(const std::string& token, int max_failed_attempts,
                                        const std::string& requested_node_id,
                                        bool* out_allow_reenroll) {
+    ConsumedJoinToken consumed;
+    const bool ok = consume_node_join_token_scoped(token, max_failed_attempts, requested_node_id, &consumed);
+    if (out_allow_reenroll) *out_allow_reenroll = ok ? consumed.allow_reenroll : false;
+    return ok;
+}
+
+bool Database::consume_node_join_token_scoped(const std::string& token,
+                                              int max_failed_attempts,
+                                              const std::string& requested_node_id,
+                                              ConsumedJoinToken* out_consumed) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || token.empty()) return false;
-    if (out_allow_reenroll) *out_allow_reenroll = false;
+    if (out_consumed) *out_consumed = ConsumedJoinToken{};
+
+    const std::string presented_hash = crypto::sha256_hex(token);
+    if (presented_hash.size() != 64) return false;
 
     const int attempt_limit = (max_failed_attempts > 0) ? max_failed_attempts : 5;
     sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
                  nullptr, nullptr, nullptr);
 
     auto sel = prepare(db_.get(),
-        "SELECT token, bound_node_id, allow_reenroll FROM node_join_tokens "
-        "WHERE expires_at > unixepoch('now') AND failed_attempts < ?;");
+        "SELECT token_hash, id, bound_node_id, allow_reenroll, "
+        "       bound_org_id, bound_client_id, bound_site_id, bound_group_id, created_by "
+        "FROM node_join_tokens "
+        "WHERE expires_at > unixepoch('now') AND failed_attempts < ? AND revoked_at = 0;");
     if (!sel) return false;
     sqlite3_bind_int(sel.get(), 1, attempt_limit);
 
-    std::string matched;
-    std::string matched_bound_node;
-    bool matched_reenroll = false;
+    std::string matched_hash;
+    ConsumedJoinToken cand_meta;
     while (sqlite3_step(sel.get()) == SQLITE_ROW) {
-        const std::string cand = col_text(sel.get(), 0);
-        if (crypto::constant_time_equals(cand, token) && matched.empty()) {
-            matched = cand;
-            matched_bound_node = col_text(sel.get(), 1);
-            matched_reenroll = (sqlite3_column_int(sel.get(), 2) != 0);
+        const std::string row_hash = col_text(sel.get(), 0);
+        if (!row_hash.empty() && crypto::constant_time_equals(row_hash, presented_hash) && matched_hash.empty()) {
+            matched_hash = row_hash;
+            cand_meta.id = col_text(sel.get(), 1);
+            cand_meta.bound_node_id = col_text(sel.get(), 2);
+            cand_meta.allow_reenroll = (sqlite3_column_int(sel.get(), 3) != 0);
+            cand_meta.org_id = sqlite3_column_int64(sel.get(), 4);
+            cand_meta.client_id = sqlite3_column_int64(sel.get(), 5);
+            cand_meta.site_id = sqlite3_column_int64(sel.get(), 6);
+            cand_meta.group_id = sqlite3_column_int64(sel.get(), 7);
+            cand_meta.created_by = col_text(sel.get(), 8);
         }
     }
-    if (matched.empty()) {
+    if (matched_hash.empty()) {
         sqlite3_exec(db_.get(),
-            "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE expires_at > unixepoch('now');",
+            "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE expires_at > unixepoch('now') AND revoked_at = 0;",
             nullptr, nullptr, nullptr);
         auto burn = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE failed_attempts >= ?;");
         if (burn) {
@@ -349,11 +449,10 @@ bool Database::consume_node_join_token(const std::string& token, int max_failed_
         return false;
     }
 
-    // Reject enrollment attempt for a DIFFERENT node_id than the token's bound_node_id
-    if (!matched_bound_node.empty() && requested_node_id != matched_bound_node) {
-        auto bump = prepare(db_.get(), "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE token = ?;");
+    if (!cand_meta.bound_node_id.empty() && requested_node_id != cand_meta.bound_node_id) {
+        auto bump = prepare(db_.get(), "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE token_hash = ?;");
         if (bump) {
-            sqlite3_bind_text(bump.get(), 1, matched.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(bump.get(), 1, matched_hash.c_str(), -1, SQLITE_TRANSIENT);
             sqlite3_step(bump.get());
         }
         auto burn = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE failed_attempts >= ?;");
@@ -364,13 +463,107 @@ bool Database::consume_node_join_token(const std::string& token, int max_failed_
         return false;
     }
 
-    auto del = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE token = ?;");
+    auto del = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE token_hash = ? AND revoked_at = 0;");
     if (!del) return false;
-    sqlite3_bind_text(del.get(), 1, matched.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(del.get(), 1, matched_hash.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(del.get()) != SQLITE_DONE) return false;
     if (sqlite3_changes(db_.get()) <= 0) return false;
-    if (out_allow_reenroll) *out_allow_reenroll = matched_reenroll;
+    if (out_consumed) *out_consumed = std::move(cand_meta);
     return true;
+}
+
+std::vector<JoinTokenMeta> Database::list_active_join_tokens(std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<JoinTokenMeta> out;
+    if (!db_) return out;
+
+    sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
+                 nullptr, nullptr, nullptr);
+
+    const char* sql = (client_scope_id > 0)
+        ? "SELECT id, bound_node_id, allow_reenroll, bound_org_id, bound_client_id, bound_site_id, "
+          "       bound_group_id, created_by, created_at, expires_at, revoked_at "
+          "FROM node_join_tokens WHERE expires_at > unixepoch('now') AND bound_client_id = ? "
+          "ORDER BY created_at DESC;"
+        : "SELECT id, bound_node_id, allow_reenroll, bound_org_id, bound_client_id, bound_site_id, "
+          "       bound_group_id, created_by, created_at, expires_at, revoked_at "
+          "FROM node_join_tokens WHERE expires_at > unixepoch('now') "
+          "ORDER BY created_at DESC;";
+    auto stmt = prepare(db_.get(), sql);
+    if (!stmt) return out;
+    if (client_scope_id > 0) sqlite3_bind_int64(stmt.get(), 1, client_scope_id);
+
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        JoinTokenMeta m;
+        m.id = col_text(stmt.get(), 0);
+        m.bound_node_id = col_text(stmt.get(), 1);
+        m.allow_reenroll = (sqlite3_column_int(stmt.get(), 2) != 0);
+        m.org_id = sqlite3_column_int64(stmt.get(), 3);
+        m.client_id = sqlite3_column_int64(stmt.get(), 4);
+        m.site_id = sqlite3_column_int64(stmt.get(), 5);
+        m.group_id = sqlite3_column_int64(stmt.get(), 6);
+        m.created_by = col_text(stmt.get(), 7);
+        m.created_at = sqlite3_column_int64(stmt.get(), 8);
+        m.expires_at = sqlite3_column_int64(stmt.get(), 9);
+        m.revoked = (sqlite3_column_int64(stmt.get(), 10) > 0);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+bool Database::revoke_node_join_token(const std::string& token_id, std::int64_t client_scope_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || token_id.empty()) return false;
+
+    const char* sql = (client_scope_id > 0)
+        ? "UPDATE node_join_tokens SET revoked_at = unixepoch('now') WHERE id = ? AND bound_client_id = ? AND revoked_at = 0;"
+        : "UPDATE node_join_tokens SET revoked_at = unixepoch('now') WHERE id = ? AND revoked_at = 0;";
+    auto stmt = prepare(db_.get(), sql);
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, token_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (client_scope_id > 0) sqlite3_bind_int64(stmt.get(), 2, client_scope_id);
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) return false;
+    return sqlite3_changes(db_.get()) > 0;
+}
+
+bool Database::revoke_cert(const std::string& serial, const std::string& node_id, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || serial.empty()) return false;
+    auto stmt = prepare(db_.get(),
+        "INSERT OR REPLACE INTO revoked_certs (serial, node_id, revoked_at, reason) "
+        "VALUES (?, ?, unixepoch('now'), ?);");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, serial.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 3, reason.c_str(), -1, SQLITE_TRANSIENT);
+    return sqlite3_step(stmt.get()) == SQLITE_DONE;
+}
+
+bool Database::is_cert_revoked(const std::string& serial) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || serial.empty()) return false;
+    auto stmt = prepare(db_.get(), "SELECT 1 FROM revoked_certs WHERE serial = ? LIMIT 1;");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, serial.c_str(), -1, SQLITE_TRANSIENT);
+    return sqlite3_step(stmt.get()) == SQLITE_ROW;
+}
+
+std::vector<RevokedCertRecord> Database::list_revoked_certs() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<RevokedCertRecord> out;
+    if (!db_) return out;
+    auto stmt = prepare(db_.get(),
+        "SELECT serial, node_id, revoked_at, reason FROM revoked_certs ORDER BY revoked_at DESC;");
+    if (!stmt) return out;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        RevokedCertRecord r;
+        r.serial = col_text(stmt.get(), 0);
+        r.node_id = col_text(stmt.get(), 1);
+        r.revoked_at = sqlite3_column_int64(stmt.get(), 2);
+        r.reason = col_text(stmt.get(), 3);
+        out.push_back(std::move(r));
+    }
+    return out;
 }
 
 NodeRegisterResult Database::register_or_update_node(const NodeRecord& node, int deprecated_max_nodes) {
@@ -378,8 +571,6 @@ NodeRegisterResult Database::register_or_update_node(const NodeRecord& node, int
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_) return NodeRegisterResult::DbError;
 
-    // Key strictly on authenticated node_id; never delete another node_id based on
-    // attacker-supplied ip/hostname to prevent cross-node deletion by a compromised node.
     auto dedup_stmt = prepare(db_.get(),
         "SELECT node_id FROM nodes WHERE node_id = ? LIMIT 1;");
     if (!dedup_stmt) return NodeRegisterResult::DbError;

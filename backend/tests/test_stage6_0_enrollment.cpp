@@ -142,7 +142,6 @@ TEST(Stage60EnrollmentTest, CsrSigningShortValidityAndCrossNodeCsrRejection) {
     ASSERT_FALSE(ca.ca_cert_pem.empty());
     ASSERT_EQ(ca.ca_sha256_hex.size(), 64u);
 
-    // 1. Node generates private key + CSR locally; Master signs CSR (90 days default, < 825 days)
     const auto csr = mass::crypto::generate_node_key_and_csr("edge-node-01");
     ASSERT_TRUE(csr.ok) << csr.error;
     ASSERT_FALSE(csr.key_pem.empty());
@@ -160,7 +159,6 @@ TEST(Stage60EnrollmentTest, CsrSigningShortValidityAndCrossNodeCsrRejection) {
     EXPECT_LE(*days, 91);
     EXPECT_LT(*days, 825);
 
-    // 2. Even if 825 days is requested, validity is clamped to <= 180 days (never 825)
     const auto clamped = mass::crypto::sign_node_csr_mtls_certificate(
         ca.ca_cert_pem, ca.ca_key_pem, csr.csr_pem, "edge-node-01", {}, {}, 825);
     ASSERT_TRUE(clamped.ok);
@@ -169,12 +167,10 @@ TEST(Stage60EnrollmentTest, CsrSigningShortValidityAndCrossNodeCsrRejection) {
     EXPECT_LE(*clamped_days, 181);
     EXPECT_LT(*clamped_days, 825);
 
-    // 3. Cross-node CSR substitution (CSR CN=edge-node-01 submitted as node_id=edge-node-02) MUST fail
     const auto wrong_cn = mass::crypto::sign_node_csr_mtls_certificate(
         ca.ca_cert_pem, ca.ca_key_pem, csr.csr_pem, "edge-node-02", {}, {}, 90);
     EXPECT_FALSE(wrong_cn.ok);
 
-    // 4. Oversized CSR (>16 KiB) and malformed CSR MUST fail
     const std::string oversized(20000, 'A');
     EXPECT_FALSE(mass::crypto::sign_node_csr_mtls_certificate(
         ca.ca_cert_pem, ca.ca_key_pem, oversized, "edge-node-01").ok);
@@ -182,7 +178,6 @@ TEST(Stage60EnrollmentTest, CsrSigningShortValidityAndCrossNodeCsrRejection) {
         ca.ca_cert_pem, ca.ca_key_pem, "-----BEGIN CERTIFICATE REQUEST-----\nBAD\n-----END CERTIFICATE REQUEST-----",
         "edge-node-01").ok);
 
-    // 5. Reserved controller CN rejected at both keygen and signing
     EXPECT_FALSE(mass::crypto::generate_node_key_and_csr("mass-master").ok);
     EXPECT_FALSE(mass::crypto::generate_node_key_and_csr("mass-ide").ok);
 }
@@ -213,19 +208,15 @@ TEST(Stage60EnrollmentTest, TokenNodeBindingExistingNodeHijackAndTokenReplay) {
         mass::storage::Database db(temp_db);
         ASSERT_TRUE(db.init_schema());
 
-        // 1. Token bound to "node-alpha" MUST reject attempt to enroll as "node-beta"
         ASSERT_TRUE(db.store_node_join_token("tok_bound_alpha", 600, "node-alpha", false));
         bool allow_reenroll = true;
         EXPECT_FALSE(db.consume_node_join_token("tok_bound_alpha", 5, "node-beta", &allow_reenroll));
 
-        // 2. Valid enrollment for "node-alpha" succeeds ONCE
         EXPECT_TRUE(db.consume_node_join_token("tok_bound_alpha", 5, "node-alpha", &allow_reenroll));
         EXPECT_FALSE(allow_reenroll);
 
-        // 3. Replaying the exact same token MUST fail (single-use)
         EXPECT_FALSE(db.consume_node_join_token("tok_bound_alpha", 5, "node-alpha", &allow_reenroll));
 
-        // 4. Re-enrollment token explicitly requires allow_reenroll=true and exact bound node_id
         ASSERT_TRUE(db.store_node_join_token("tok_reenroll_alpha", 600, "node-alpha", true));
         EXPECT_FALSE(db.consume_node_join_token("tok_reenroll_alpha", 5, "node-gamma", &allow_reenroll));
         EXPECT_TRUE(db.consume_node_join_token("tok_reenroll_alpha", 5, "node-alpha", &allow_reenroll));
@@ -249,7 +240,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
     ASSERT_FALSE(ca.ca_cert_pem.empty());
     ASSERT_EQ(ca.ca_sha256_hex.size(), 64u);
 
-    // Issue master server cert with CN=mass-master for loopback 127.0.0.1 signed by test CA
     auto srv_kp = mass::crypto::generate_ecdsa_p256_keypair();
     ASSERT_TRUE(srv_kp.has_value());
     std::string srv_cert_pem;
@@ -302,7 +292,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
     mass::storage::Database db(db_path);
     ASSERT_TRUE(db.init_schema());
 
-    // Pre-register an existing node "existing-node-01" to verify hijack attempts are rejected
     mass::storage::NodeRecord existing_rec{"existing-node-01", "existing-host", "10.0.0.99", "server", "online", "pk-old", ""};
     ASSERT_EQ(db.register_or_update_node(existing_rec), mass::storage::NodeRegisterResult::Registered);
 
@@ -382,7 +371,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
     const std::string node_exe = mass::node::path_to_utf8(node_bin);
     const std::string work_dir = mass::node::path_to_utf8(tmp_dir);
 
-    // NEGATIVE 1: Missing ca_sha256 in join URI -> rejected locally BEFORE touching network (0 HTTP hits!)
     ASSERT_TRUE(db.store_node_join_token("tok_missing_pin", 600, "fresh-node-01", false));
     {
         const std::string uri = "mass-join://127.0.0.1:" + std::to_string(port) + "/tok_missing_pin";
@@ -393,7 +381,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         EXPECT_EQ(enroll_http_hits.load(), 0) << "No HTTP traffic should occur when ca_sha256 is missing";
     }
 
-    // NEGATIVE 2: Wrong ca_sha256 fingerprint -> aborted INSIDE TLS 1.3 handshake (0 HTTP hits!)
     {
         const std::string wrong_sha(64, 'a');
         const std::string uri = "mass-join://127.0.0.1:" + std::to_string(port) + "/tok_missing_pin/" + wrong_sha;
@@ -405,7 +392,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         EXPECT_EQ(enroll_http_hits.load(), 0) << "TLS handshake MUST abort BEFORE sending HTTP join token!";
     }
 
-    // NEGATIVE 3: Attempt to hijack an existing node_id ("existing-node-01") with a regular token -> rejected!
     ASSERT_TRUE(db.store_node_join_token("tok_hijack_existing", 600, "", false));
     {
         const std::string uri = "mass-join://127.0.0.1:" + std::to_string(port) + "/tok_hijack_existing/" + ca.ca_sha256_hex;
@@ -415,7 +401,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         EXPECT_NE((r.stdout_text + r.stderr_text).find("already registered"), std::string::npos);
     }
 
-    // NEGATIVE 4: Attempt to enroll "wrong-node-99" using a token bound to "fresh-node-01" -> rejected!
     {
         const std::string uri = "mass-join://127.0.0.1:" + std::to_string(port) + "/tok_missing_pin/" + ca.ca_sha256_hex;
         const std::string cmd = "\"" + node_exe + "\" --node-id wrong-node-99 --join \"" + uri + "\" --enroll-only";
@@ -423,7 +408,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         EXPECT_FALSE(r.ok) << "Enrolling with another node's bound token MUST fail";
     }
 
-    // POSITIVE: Valid CA pin + bound node_id -> CSR enrollment succeeds, node.key stays local & DACL-restricted
     const auto out_ca = tmp_dir / "enrolled" / "ca.crt";
     const auto out_crt = tmp_dir / "enrolled" / "node.crt";
     const auto out_key = tmp_dir / "enrolled" / "node.key";
@@ -450,7 +434,6 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         EXPECT_TRUE(mass::crypto::verify_private_key_file_restricted(out_key, &acl_detail)) << acl_detail;
     }
 
-    // NEGATIVE 5: Replaying the already-used token MUST fail!
     {
         const std::string uri = "mass-join://127.0.0.1:" + std::to_string(port) + "/tok_missing_pin/" + ca.ca_sha256_hex;
         const std::string cmd = "\"" + node_exe + "\" --node-id fresh-node-01 --join \"" + uri + "\" --enroll-only";
@@ -481,7 +464,6 @@ TEST(Stage60EnrollmentTest, MassCliIssueCertDisabledByDefaultUnlessUnsafeFlagPas
     const std::string cli_exe = mass::node::path_to_utf8(cli_bin);
     const std::string work_dir = mass::node::path_to_utf8(tmp_dir);
 
-    // 1. Default invocation WITHOUT --unsafe-server-keygen MUST fail closed
     {
         const std::string cmd = "\"" + cli_exe + "\" node issue-cert --node-id cli-node-01 --ca-cert \"" +
             mass::node::path_to_utf8(ca_crt_p) + "\" --ca-key \"" + mass::node::path_to_utf8(ca_key_p) + "\"";
@@ -490,7 +472,6 @@ TEST(Stage60EnrollmentTest, MassCliIssueCertDisabledByDefaultUnlessUnsafeFlagPas
         EXPECT_NE((r.stdout_text + r.stderr_text).find("disabled by default"), std::string::npos);
     }
 
-    // 2. Explicit --unsafe-server-keygen succeeds with shortened 90-day validity and restricted DACL
     {
         const auto out_dir = tmp_dir / "out_node";
         const std::string cmd = "\"" + cli_exe + "\" node issue-cert --unsafe-server-keygen --node-id cli-node-01 --ca-cert \"" +
@@ -504,6 +485,65 @@ TEST(Stage60EnrollmentTest, MassCliIssueCertDisabledByDefaultUnlessUnsafeFlagPas
         std::string acl_detail;
         EXPECT_TRUE(mass::crypto::verify_private_key_file_restricted(out_dir / "node.key", &acl_detail)) << acl_detail;
     }
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(Stage60EnrollmentTest, ScopedJoinTokensAreHashedRevocableAndTenantBound) {
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "mass_stage60_scoped_tok_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    ASSERT_TRUE(std::filesystem::create_directories(tmp_dir, ec));
+    const auto db_path = tmp_dir / "mass_state.db";
+
+    mass::storage::Database db(db_path);
+    ASSERT_TRUE(db.init_schema());
+
+    const std::string raw_tok = "tok_secret_plaintext_987654321";
+    mass::storage::JoinTokenSpec spec;
+    spec.ttl_seconds = 600;
+    spec.bound_node_id = "rack-01";
+    spec.org_id = 2;
+    spec.client_id = 3;
+    spec.site_id = 4;
+    spec.group_id = 5;
+    spec.created_by = "alice_admin";
+    std::string tok_id;
+    ASSERT_TRUE(db.store_node_join_token_scoped(raw_tok, spec, &tok_id));
+    EXPECT_EQ(tok_id.rfind("jt_", 0), 0u);
+
+    const std::string db_bytes = read_text_file(db_path);
+    EXPECT_EQ(db_bytes.find(raw_tok), std::string::npos);
+
+    EXPECT_EQ(db.list_active_join_tokens(99).size(), 0u);
+    const auto scoped = db.list_active_join_tokens(3);
+    ASSERT_EQ(scoped.size(), 1u);
+    EXPECT_EQ(scoped[0].id, tok_id);
+    EXPECT_EQ(scoped[0].created_by, "alice_admin");
+    EXPECT_EQ(scoped[0].site_id, 4);
+    EXPECT_EQ(scoped[0].group_id, 5);
+
+    EXPECT_FALSE(db.revoke_node_join_token(tok_id, 99));
+    EXPECT_TRUE(db.revoke_node_join_token(tok_id, 3));
+    mass::storage::ConsumedJoinToken consumed;
+    EXPECT_FALSE(db.consume_node_join_token_scoped(raw_tok, 5, "rack-01", &consumed));
+
+    const std::string raw_tok2 = "tok_secret_second_1234567890";
+    ASSERT_TRUE(db.store_node_join_token_scoped(raw_tok2, spec, &tok_id));
+    EXPECT_TRUE(db.consume_node_join_token_scoped(raw_tok2, 5, "rack-01", &consumed));
+    EXPECT_EQ(consumed.org_id, 2);
+    EXPECT_EQ(consumed.client_id, 3);
+    EXPECT_EQ(consumed.site_id, 4);
+    EXPECT_EQ(consumed.group_id, 5);
+    EXPECT_EQ(consumed.created_by, "alice_admin");
+    EXPECT_FALSE(db.consume_node_join_token_scoped(raw_tok2, 5, "rack-01", &consumed));
+
+    EXPECT_FALSE(db.is_cert_revoked("ABCD1234"));
+    ASSERT_TRUE(db.revoke_cert("ABCD1234", "rack-01", "admin_revoke"));
+    EXPECT_TRUE(db.is_cert_revoked("ABCD1234"));
+    const auto crl = db.list_revoked_certs();
+    ASSERT_EQ(crl.size(), 1u);
+    EXPECT_EQ(crl[0].node_id, "rack-01");
 
     std::filesystem::remove_all(tmp_dir, ec);
 }
