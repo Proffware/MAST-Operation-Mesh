@@ -2,7 +2,7 @@
 
 > **Additional Security Documentation:** See [`THREAT_MODEL.md`](THREAT_MODEL.md) (STRIDE matrix & 6 libFuzzer harnesses), [`docs/REPRODUCIBLE_BUILDS.md`](docs/REPRODUCIBLE_BUILDS.md) (offline Ed25519 + SHA-256 verification & self-hosted re-signing template), and [`docs/FUTURE_SCOPE_NOTES.md`](docs/FUTURE_SCOPE_NOTES.md) (deferred macOS & SNMPv3 design).
 
-> **Pre-Audit Notice:** Mast Operation Mesh (`mass_master`, `mass_node`, `mass-cli`, `mass_relay`, WebUI, Windows installer, and Android client) is independently engineered and has **not** undergone an external third-party penetration test or formal security audit. Treat this platform as high-privilege infrastructure: follow least privilege, keep `:8444` and `:8445` on private LANs or encrypted VPNs (WireGuard/Tailscale), and never expose `:6280` directly to the public internet.
+> **Pre-Audit Notice:** Mast Operation Mesh (`mass_master`, `mass_node`, `mass-cli`, `mass_relay`, WebUI, Windows installer, and Android client) is independently engineered and has **not** undergone an external third-party penetration test or formal security audit. Treat this platform as high-privilege infrastructure: follow least privilege, keep `:6279` and `:6281` on private LANs or encrypted VPNs (WireGuard/Tailscale), and never expose `:6280` directly to the public internet.
 
 ---
 
@@ -20,8 +20,8 @@
 | Boundary | Threats Addressed | Enforced Controls |
 | :--- | :--- | :--- |
 | **Operator Browser ↔ `mass_master` (`:6280`)** | Credential brute-force, CSRF, XSS, session hijacking, plaintext LAN sniffing | PBKDF2-HMAC-SHA256 (`210,000` iterations) Master/RBAC passwords (`>= 12` chars, letters + digits); 5-failure -> 5-min IP + account lockout; `HttpOnly; SameSite=Strict` cookies; `X-MASS-CSRF` token on mutating calls; strict `script-src 'self'` CSP (0 inline scripts); refuses non-loopback bind without TLS 1.3. |
-| **Android Client ↔ `mass_master` (`:6277`)** | Replay attacks, query/header tampering, TLS-terminating proxy eavesdropping | TLS 1.3; single-use challenge nonce (`X-MASS-Nonce`); ECDSA P-256 signature over `METHOD\nFULL_TARGET\nNONCE\nSHA256(BODY)` plus upload control headers (`X-MASS-Node-Id`, `X-MASS-Path-B64`, `Offset`, `Truncate`, `Finalize`, `Expected-SHA256`); `X-MASS-E2E: v1` (P-256 ECDH + HKDF-SHA256 + AES-256-GCM bound to server X.509 certificate). |
-| **`mass_master` ↔ `mass_node` (`:8444` / `:8445`)** | Rogue node impersonation, stolen shared key, MITM during enrollment | Dedicated per-node ECDSA P-256 leaf certs (90-day lifetime) with `CN == node_id` enforced; reserved controller CNs blocked; Stage 6-0 CSR enrollment pins `ca_sha256` inside TLS 1.3 handshake and generates `node.key` strictly on the node (never transmitted to Master); Windows `PROTECTED_DACL` / POSIX `0600` on private keys. |
+| **Android Client ↔ `mass_master` (`:6278`)** | Replay attacks, query/header tampering, TLS-terminating proxy eavesdropping | TLS 1.3; single-use challenge nonce (`X-MASS-Nonce`); ECDSA P-256 signature over `METHOD\nFULL_TARGET\nNONCE\nSHA256(BODY)` plus upload control headers (`X-MASS-Node-Id`, `X-MASS-Path-B64`, `Offset`, `Truncate`, `Finalize`, `Expected-SHA256`); `X-MASS-E2E: v1` (P-256 ECDH + HKDF-SHA256 + AES-256-GCM bound to server X.509 certificate). |
+| **`mass_master` ↔ `mass_node` (`:6279` / `:6281`)** | Rogue node impersonation, stolen shared key, MITM during enrollment | Dedicated per-node ECDSA P-256 leaf certs (90-day lifetime) with `CN == node_id` enforced; reserved controller CNs blocked; Stage 6-0 CSR enrollment pins `ca_sha256` inside TLS 1.3 handshake and generates `node.key` strictly on the node (never transmitted to Master); Windows `PROTECTED_DACL` / POSIX `0600` on private keys. |
 | **SI Mesh AI Agent ↔ Fleet Actions** | Prompt injection, privilege escalation, unintended destructive commands | `MasterActionGate` (`private: execute_action_unchecked_`) routes every action through `enforce_policy`. `chat_react` (`untrusted_origin=true`) always requires human approval. Client requests cannot weaken node group policy; `autonomous` requires `admin` + `autonomous` group policy and still enforces a `>= 15s` cancelable countdown on destructive actions. |
 | **Multi-Tenant Operators (`client_portal`, `readonly`, `technician`, `admin`)** | Cross-tenant data leakage, unauthorized writes | 4-role RBAC checked first in `enforce_policy` and on every HTTP route; `client_portal` with `client_scope_id <= 0` maps to `-1` (zero rows); cross-tenant node/alert/event/ticket/predictive access returns `403`. |
 | **Outbound HTTP / Webhooks / Updates** | SSRF into LAN/metadata services, trojanized agent updates | `validate_outbound_url` blocks non-HTTPS, loopback, RFC1918, CGNAT, link-local, and cloud metadata IPs (`169.254.169.254`, IPv4-mapped IPv6 `::ffff:*`), with `follow_location=false`. `agent.self_update` requires a node-pinned `--update-pubkey` Ed25519 key, rejects request-supplied keys & arbitrary binary paths, verifies V7.1 manifest expiry (`<= 180d`), platform, arch, and SHA-256, and swaps atomically with `.bak` rollback. |
@@ -71,7 +71,7 @@
 ## 5. Deployment Hardening Checklist
 
 - Bind WebUI (`:6280`) to `127.0.0.1` and access remotely only over WireGuard or Tailscale.
-- Keep `:8444` and `:8445` firewalled to your private LAN / VPN subnets only.
+- Keep `:6279` and `:6281` firewalled to your private LAN / VPN subnets only.
 - Use **Hybrid** or **Strict** group policies on production nodes; reserve **Autonomous** exclusively for trusted personal workstations under an `admin` account.
 - Enroll every node via single-use Join Tokens (`--join`, Stage 6-0 CSR + `ca_sha256` pinning); do not use `--unsafe-server-keygen` in production.
 - Pin `--update-pubkey` on every `mass_node` if you enable `agent.self_update`.

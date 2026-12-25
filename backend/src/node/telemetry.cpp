@@ -666,9 +666,9 @@ void collect_network_and_ports(master::NodeTelemetrySnapshot& snap) {
     else snap.mac_address = fallback_mac;
 
     const std::array<std::pair<int, const char*>, 6> svc_ports = {{
-        {6277, "Portal :6277"},
-        {8444, "mTLS :8444"},
-        {8445, "Node :8445"},
+        {6278, "Portal :6278"},
+        {6279, "mTLS :6279"},
+        {6281, "Node :6281"},
         {11434, "Ollama :11434"},
         {3389, "RDP :3389"},
         {22, "SSH :22"}
@@ -718,9 +718,9 @@ void collect_network_and_ports(master::NodeTelemetrySnapshot& snap) {
     }
 
     const std::array<std::pair<int, const char*>, 5> svc_ports = {{
-        {6277, "Portal :6277"},
-        {8444, "mTLS :8444"},
-        {8445, "Node :8445"},
+        {6278, "Portal :6278"},
+        {6279, "mTLS :6279"},
+        {6281, "Node :6281"},
         {11434, "Ollama :11434"},
         {22, "SSH :22"}
     }};

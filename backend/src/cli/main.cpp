@@ -27,7 +27,7 @@ void print_usage() {
               << "  mass-cli [--db mass_state.db] device revoke\n"
               << "  mass-cli [--db mass_state.db] ide register <pubkey.pem>\n"
               << "  mass-cli [--db mass_state.db] ide revoke\n"
-              << "  mass-cli [--db mass_state.db] node join-token [--ip <MASTER_IP>] [--port 6277] [--ttl 600]\n"
+              << "  mass-cli [--db mass_state.db] node join-token [--ip <MASTER_IP>] [--port 6278] [--ttl 600]\n"
               << "           [--node-id <ID>] [--allow-reenroll] [--ca certs/ca.crt]\n"
               << "  mass-cli node issue-cert --unsafe-server-keygen --node-id <ID> [--ip <IP>]\n"
               << "           [--dns <HOST>] [--ca-cert certs/ca.crt] [--ca-key certs/ca.key]\n"
@@ -79,7 +79,7 @@ int main(int argc, char* argv[]) {
 
     if (cmd == "node" && arg_idx + 1 < argc && std::string(argv[arg_idx + 1]) == "join-token") {
         std::string master_ip = "127.0.0.1";
-        int portal_port = 6277;
+        int portal_port = 6278;
         int ttl_sec = 600;
         std::string ca_cert_path = "certs/ca.crt";
         std::string bound_node_id;

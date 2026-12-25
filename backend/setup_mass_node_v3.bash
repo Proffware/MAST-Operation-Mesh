@@ -69,8 +69,8 @@ if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && ! -x "${ROOT_DIR}/build/mass_node" ]]
 fi
 
 MASTER_IP=""
-MASTER_PORT=8444
-NODE_PORT=8445
+MASTER_PORT=6279
+NODE_PORT=6281
 NODE_ID=""
 ROLE=""
 JOIN_URI=""

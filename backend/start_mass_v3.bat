@@ -52,7 +52,7 @@ if /I "%ACTION_MODE%"=="ensure" (
 )
 if /I "%ACTION_MODE%"=="status" (
     echo   [*] MASS V%MASS_VER% Surec ve Port Durumu:
-    powershell -NoProfile -Command "$p = Get-Process mass_master,mass_node,cloudflared -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime; if ($p) { $p | Format-Table -AutoSize } else { Write-Host '  [INFO] Aktif MASS sureci yok.' }; $c = Get-NetTCPConnection -State Listen -LocalPort 6277,6280,8444,8445 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess; if ($c) { $c | Format-Table -AutoSize } else { Write-Host '  [INFO] 6277/6280/8444/8445 dinlenmiyor.' }"
+    powershell -NoProfile -Command "$p = Get-Process mass_master,mass_node,cloudflared -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime; if ($p) { $p | Format-Table -AutoSize } else { Write-Host '  [INFO] Aktif MASS sureci yok.' }; $c = Get-NetTCPConnection -State Listen -LocalPort 6278,6280,6279,6281 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess; if ($c) { $c | Format-Table -AutoSize } else { Write-Host '  [INFO] 6278/6280/6279/6281 dinlenmiyor.' }"
     goto finish
 )
 if "%AUTO_MODE%"=="0" cls
@@ -251,10 +251,10 @@ goto finish
 set "LAN_IP=127.0.0.1"
 for /f "tokens=1" %%I in ('powershell -NoProfile -Command "$gwIp = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { $_ -notlike '127.*' -and $_ -notlike '169.254.*' -and $_ -notlike '192.168.56.*' } | Select-Object -First 1); if (-not $gwIp) { $gwIp = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '192.168.56.*' } | Select-Object -First 1 -ExpandProperty IPAddress) }; if ($gwIp) { Write-Output $gwIp } else { Write-Output '127.0.0.1' }" 2^>nul') do set "LAN_IP=%%I"
 
-netsh advfirewall firewall add rule name="MAST Operation Mesh 6277" dir=in action=allow protocol=TCP localport=6277 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MAST Discovery UDP 6277" dir=in action=allow protocol=UDP localport=6277 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MAST Master mTLS 8444" dir=in action=allow protocol=TCP localport=8444 profile=any >nul 2>&1
-netsh advfirewall firewall add rule name="MAST Node mTLS 8445" dir=in action=allow protocol=TCP localport=8445 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Operation Mesh 6278" dir=in action=allow protocol=TCP localport=6278 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Discovery UDP 6278" dir=in action=allow protocol=UDP localport=6278 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Master mTLS 6279" dir=in action=allow protocol=TCP localport=6279 profile=any >nul 2>&1
+netsh advfirewall firewall add rule name="MAST Node mTLS 6281" dir=in action=allow protocol=TCP localport=6281 profile=any >nul 2>&1
 
 set "OPENSSL_BIN="
 if exist "%PROJECT_DIR%\build\Release\openssl.exe" set "OPENSSL_BIN=%PROJECT_DIR%\build\Release\openssl.exe"
@@ -359,11 +359,11 @@ goto finish
 REM Free, open source (GNU AGPLv3) — no license key, no device limit.
 if exist ".mast_user_stopped" del /F /Q ".mast_user_stopped" >nul 2>&1
 if not exist "logs" mkdir "logs"
-echo   [*] Master [:6277], WebUI [:6280] ve Node [%NODE_ID% - %NODE_ROLE%] baslatiliyor...
+echo   [*] Master [:6278], WebUI [:6280] ve Node [%NODE_ID% - %NODE_ROLE%] baslatiliyor...
 powershell -NoProfile -Command "$a = @('--db','mass_state.db','--cert','certs\master.crt','--key','certs\master.key','--ca','certs\ca.crt','--webui-dir','webui','--enable-discovery','--log-file','logs\master.log'); if ($env:MASS_REMOTE_URL) { $a += @('--remote-url',$env:MASS_REMOTE_URL) }; Start-Process -FilePath '%MASTER_BIN%' -ArgumentList $a -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
 ping -n 2 127.0.0.1 >nul
 if not "%NODE_BIN%"=="" (
-    powershell -NoProfile -Command "Start-Process -FilePath '%NODE_BIN%' -ArgumentList @('--require-cmd-sig','--node-id','%NODE_ID%','--role','%NODE_ROLE%','--master-host','127.0.0.1','--master-port','8444','--port','8445','--ip','%LAN_IP%','--cert','certs\node.crt','--key','certs\node.key','--ca','certs\ca.crt','--log-file','logs\node.log') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
+    powershell -NoProfile -Command "Start-Process -FilePath '%NODE_BIN%' -ArgumentList @('--require-cmd-sig','--node-id','%NODE_ID%','--role','%NODE_ROLE%','--master-host','127.0.0.1','--master-port','6279','--port','6281','--ip','%LAN_IP%','--cert','certs\node.crt','--key','certs\node.key','--ca','certs\ca.crt','--log-file','logs\node.log') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
 )
 if exist "mast_keepalive.vbs" (
     start "" wscript.exe //B //NoLogo "%PROJECT_DIR%\mast_keepalive.vbs"
@@ -374,17 +374,17 @@ if exist "%PROJECT_DIR%\bin\cloudflared.exe" (
         powershell -NoProfile -Command "$env:TUNNEL_TOKEN=$env:MASS_TUNNEL_TOKEN; Start-Process -FilePath 'bin\cloudflared.exe' -ArgumentList @('tunnel','--no-autoupdate','--origin-ca-pool','certs\ca.crt','run') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
     ) else if "%MASS_ALLOW_QUICK_TUNNEL%"=="1" (
         echo   [WARN] Public trycloudflare quick tunnel baslatiliyor ^(E2E sifreleme onerilir^)...
-        powershell -NoProfile -Command "Start-Process -FilePath 'bin\cloudflared.exe' -ArgumentList @('tunnel','--url','https://127.0.0.1:6277','--origin-ca-pool','certs\ca.crt','--logfile','mass_tunnel.log') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
+        powershell -NoProfile -Command "Start-Process -FilePath 'bin\cloudflared.exe' -ArgumentList @('tunnel','--url','https://127.0.0.1:6278','--origin-ca-pool','certs\ca.crt','--logfile','mass_tunnel.log') -WorkingDirectory '%PROJECT_DIR%' -WindowStyle Hidden"
     ) else (
         echo   [INFO] Guvenlik geregi halka acik Quick Tunnel varsayilan kapali ^(MASS_TUNNEL_TOKEN veya MASS_ALLOW_QUICK_TUNNEL=1 kullanin^).
     )
 )
 
-echo   [OK] Master [:6277] ve Node [%NODE_ID% - %NODE_ROLE%] aktif [V%MASS_VER%]
+echo   [OK] Master [:6278] ve Node [%NODE_ID% - %NODE_ROLE%] aktif [V%MASS_VER%]
 echo.
 echo   Surum       : V%MASS_VER%
 echo   Cihaz       : %NODE_ID% [%NODE_ROLE%]
-echo   Wi-Fi [LAN] : https://%LAN_IP%:6277
+echo   Wi-Fi [LAN] : https://%LAN_IP%:6278
 if not "%CLI_BIN%"=="" (
     for /f "delims=" %%C in ('"%CLI_BIN%" --db mass_state.db device pair-code 2^>nul') do echo   Eslestirme  : %%C
 )

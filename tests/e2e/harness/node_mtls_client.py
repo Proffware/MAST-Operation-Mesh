@@ -38,7 +38,7 @@ class NodeMtlsClient:
         if parsed.scheme != "https" or not parsed.hostname:
             raise ValueError(f"Expected https:// URL for NodeMtlsClient, got: {base_url!r}")
         self._host = parsed.hostname
-        self._port = parsed.port or 8445
+        self._port = parsed.port or 6281
         self._base_path = parsed.path.rstrip("/")
 
         self._ca_cert_path = Path(ca_cert_path)

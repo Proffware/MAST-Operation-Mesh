@@ -43,13 +43,13 @@ RUN chmod 755 /opt/mast/mass_master /opt/mast/mass-cli /opt/mast/bootstrap_maste
 
 ENV MAST_DATA_DIR=/var/lib/mast \
     MAST_BIND_HOST=0.0.0.0 \
-    MAST_PORTAL_PORT=6277 \
+    MAST_PORTAL_PORT=6278 \
     MAST_WEBUI_PORT=6280 \
-    MAST_MTLS_PORT=8444 \
+    MAST_MTLS_PORT=6279 \
     MAST_TUNNEL_PORT=0
 
 VOLUME ["/var/lib/mast"]
-EXPOSE 6277 6280 8444
+EXPOSE 6278 6280 6279
 
 USER mast
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

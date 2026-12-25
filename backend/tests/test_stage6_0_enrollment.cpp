@@ -354,7 +354,7 @@ TEST(Stage60EnrollmentTest, LiveTlsHandshakeCaPinningAndEndToEndNodeEnrollment) 
         res.set_content(nlohmann::json({
             {"ok", true},
             {"node_id", nid},
-            {"master_mtls_port", 8444},
+            {"master_mtls_port", 6279},
             {"ca_crt", ca.ca_cert_pem},
             {"node_crt", sc.cert_pem},
             {"validity_days", 90},

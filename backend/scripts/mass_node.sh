@@ -10,8 +10,8 @@ MASS_VER="${MASS_VER:-5.3.0}"
 NODE_ID="$(hostname 2>/dev/null || echo 'mass-node-01')"
 ROLE="server"
 MASTER_HOST="127.0.0.1"
-MASTER_PORT=8444
-NODE_PORT=8445
+MASTER_PORT=6279
+NODE_PORT=6281
 ADVERTISED_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
 INSTALL_SERVICE=0
 
@@ -25,7 +25,7 @@ while [[ $# -gt 0 ]]; do
         --ip) ADVERTISED_IP="$2"; shift 2 ;;
         --install-service) INSTALL_SERVICE=1; shift ;;
         --help|-h)
-            echo "Usage: $0 [--node-id ID] [--master-host IP] [--master-port 8444] [--port 8445] [--install-service]"
+            echo "Usage: $0 [--node-id ID] [--master-host IP] [--master-port 6279] [--port 6281] [--install-service]"
             exit 0
             ;;
         *) shift ;;

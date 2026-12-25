@@ -83,7 +83,7 @@ if [[ "${ACTION_MODE}" == "status" ]]; then
     for svc in mass-master mass-node mass-tunnel; do
         printf "  %-14s : %s\n" "${svc}" "$(systemctl is-active "${svc}" 2>/dev/null || echo 'inactive')"
     done
-    ss -ltnp 2>/dev/null | grep -E ':(6277|8444|8445)\b' || true
+    ss -ltnp 2>/dev/null | grep -E ':(6278|6279|6281)\b' || true
     exit 0
 fi
 
@@ -148,7 +148,7 @@ if ./scripts/mass_server.sh --skip-deps --node-id "${NODE_ID}" --role "${NODE_RO
     stop_wave
     ok "C++20 derleme ve birim testleri tamamlandı"
     ok "TLS 1.3 / mTLS sertifikaları ve donanım lisansı doğrulandı"
-    ok "Master (:6277), Node (${NODE_ID} • ${NODE_ROLE}) ve 4G/5G Tünel aktif [V${MASS_VER}]"
+    ok "Master (:6278), Node (${NODE_ID} • ${NODE_ROLE}) ve 4G/5G Tünel aktif [V${MASS_VER}]"
 else
     stop_wave
     printf "  ${C_RED}✖ Kurulum başarısız oldu. Son log satırları:${C_RST}\n"
@@ -164,7 +164,7 @@ PAIR_CODE="$(echo "${PAIR_OUT}" | grep -oE '[0-9]{6}' | tail -n 1 || true)"
 echo ""
 printf "  ${C_BOLD}Sürüm        :${C_RST} V%s\n" "${MASS_VER}"
 printf "  ${C_BOLD}Cihaz        :${C_RST} %s (%s)\n" "${NODE_ID}" "${NODE_ROLE}"
-printf "  ${C_BOLD}Wi-Fi (LAN)  :${C_RST} https://%s:6277\n" "${LAN_IP}"
+printf "  ${C_BOLD}Wi-Fi (LAN)  :${C_RST} https://%s:6278\n" "${LAN_IP}"
 if [[ -n "${TUNNEL_URL}" ]]; then
     printf "  ${C_BOLD}4G/5G Tünel  :${C_RST} %s ${C_DIM}(otomatik senkronize olur)${C_RST}\n" "${TUNNEL_URL}"
 fi

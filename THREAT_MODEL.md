@@ -6,10 +6,10 @@ This document captures the STRIDE threat model, trust boundaries, cryptographic 
 
 ```mermaid
 flowchart LR
-  Browser["Operator Browser (WebUI)"] -- "HTTPS/HTTP + HttpOnly SameSite=Strict + CSRF + Optional TOTP MFA" --> Master["mass_master (:6280 / :6277 / :8444 / :8446)"]
+  Browser["Operator Browser (WebUI)"] -- "HTTPS/HTTP + HttpOnly SameSite=Strict + CSRF + Optional TOTP MFA" --> Master["mass_master (:6280 / :6278 / :6279 / :6282)"]
   Android["Android Companion"] -- "TLS 1.3 + ECDSA P-256 + Single-Use Nonce + AES-GCM E2E" --> Master
-  Master -- "mTLS 1.3 (CN == node_id) + Ed25519 Signed Origin" --> Node["mass_node (:8445 or outbound tunnel)"]
-  Node -- "Opaque TLS 1.3 Ciphertext (Zero Keys on Relay)" --> Relay["mass_relay (:8446)"]
+  Master -- "mTLS 1.3 (CN == node_id) + Ed25519 Signed Origin" --> Node["mass_node (:6281 or outbound tunnel)"]
+  Node -- "Opaque TLS 1.3 Ciphertext (Zero Keys on Relay)" --> Relay["mass_relay (:6282)"]
   Relay -- "Opaque Passthrough (+ Optional Trusted PROXY v2)" --> Master
   Master -- "Local HTTP (untrusted_origin=true for log triage)" --> LLM["Local LLM (Ollama / llama.cpp / LM Studio)"]
   Node -- "Direct argv / Win32 APIs / Allowlisted IDs" --> OS["Target Host OS"]

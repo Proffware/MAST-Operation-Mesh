@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import socket
 
-FORBIDDEN_PORTS: frozenset[int] = frozenset({6277, 8444, 8445, 11434})
+FORBIDDEN_PORTS: frozenset[int] = frozenset({6277, 6278, 6279, 6280, 6281, 6282, 6283, 8444, 8445, 8446, 8447, 11434})
 
 
 def allocate_distinct_ports(

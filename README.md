@@ -106,8 +106,8 @@ Outputs `installer/windows/Mast-Operation-Mesh-Installer.exe`.
 
 | Service | Default Bind | Port | Notes |
 | :--- | :--- | :---: | :--- |
-| Portal HTTPS | `0.0.0.0` | `6277` | TLS 1.3 enrollment, Android app & LAN discovery |
-| Node mTLS | `0.0.0.0` | `8444` | Mutual-TLS node heartbeats & telemetry |
+| Portal HTTPS | `0.0.0.0` | `6278` | TLS 1.3 enrollment, Android app & LAN discovery |
+| Node mTLS | `0.0.0.0` | `6279` | Mutual-TLS node heartbeats & telemetry |
 | Master WebUI | `127.0.0.1` | `6280` | Control panel (keep loopback unless behind VPN) |
 | llama.cpp (auto-start) | `127.0.0.1` | `18080` | Configurable via `runtime.llama_cpp_port` |
 

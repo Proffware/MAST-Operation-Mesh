@@ -460,7 +460,7 @@ namespace MassPortalInstaller
                 catch { }
 
                 if (log != null) log("Removing Windows Firewall rules...");
-                foreach (string ruleName in new[] { "MAST Operation Mesh 6277", "MAST Discovery UDP 6277", "MAST Master mTLS 8444", "MAST Node mTLS 8445", "MAST Operation Mesh WebUI 6280" })
+                foreach (string ruleName in new[] { "MAST Operation Mesh 6278", "MAST Discovery UDP 6278", "MAST Master mTLS 6279", "MAST Node mTLS 6281", "MAST Operation Mesh WebUI 6280" })
                 {
                     RunSilentCmd("netsh", "advfirewall firewall delete rule name=\"" + ruleName + "\"");
                 }
@@ -1356,7 +1356,7 @@ namespace MassPortalInstaller
 
         private bool ParseJoinUri(string raw, out string host, out int port, out string token, out string caSha)
         {
-            host = ""; port = 6277; token = ""; caSha = "";
+            host = ""; port = 6278; token = ""; caSha = "";
             if (string.IsNullOrWhiteSpace(raw)) return false;
             var m = Regex.Match(raw.Trim().Trim('"', '\''), @"^mass-join://([A-Za-z0-9.\-\[\]:]+)(?::(\d+))?/([A-Za-z0-9_-]+)(?:/([0-9a-fA-F:]+))?$");
             if (!m.Success) return false;
@@ -1393,8 +1393,8 @@ namespace MassPortalInstaller
             {
                 _nJoinStatusLbl.Foreground = WarnBrush;
                 _nJoinStatusLbl.Text = T(
-                    "Geçersiz format. 'mass-join://<master_ip>:6277/<token>/<ca_sha256>' şeklinde olmalıdır.",
-                    "Invalid format. Expected 'mass-join://<master_ip>:6277/<token>/<ca_sha256>'.");
+                    "Geçersiz format. 'mass-join://<master_ip>:6278/<token>/<ca_sha256>' şeklinde olmalıdır.",
+                    "Invalid format. Expected 'mass-join://<master_ip>:6278/<token>/<ca_sha256>'.");
             }
         }
 
@@ -1867,15 +1867,15 @@ namespace MassPortalInstaller
         {
             if (isMaster)
             {
-                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Operation Mesh 6277\"", null, null);
-                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Discovery UDP 6277\"", null, null);
-                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Master mTLS 8444\"", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Operation Mesh 6277\" dir=in action=allow protocol=TCP localport=6277 profile=private,domain", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Discovery UDP 6277\" dir=in action=allow protocol=UDP localport=6277 profile=private,domain", null, null);
-                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Master mTLS 8444\" dir=in action=allow protocol=TCP localport=8444 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Operation Mesh 6278\"", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Discovery UDP 6278\"", null, null);
+                RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Master mTLS 6279\"", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Operation Mesh 6278\" dir=in action=allow protocol=TCP localport=6278 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Discovery UDP 6278\" dir=in action=allow protocol=UDP localport=6278 profile=private,domain", null, null);
+                RunProc("netsh", "advfirewall firewall add rule name=\"MAST Master mTLS 6279\" dir=in action=allow protocol=TCP localport=6279 profile=private,domain", null, null);
             }
-            RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Node mTLS 8445\"", null, null);
-            RunProc("netsh", "advfirewall firewall add rule name=\"MAST Node mTLS 8445\" dir=in action=allow protocol=TCP localport=8445 profile=private,domain", null, null);
+            RunProc("netsh", "advfirewall firewall delete rule name=\"MAST Node mTLS 6281\"", null, null);
+            RunProc("netsh", "advfirewall firewall add rule name=\"MAST Node mTLS 6281\" dir=in action=allow protocol=TCP localport=6281 profile=private,domain", null, null);
         }
 
         private void RegisterAutostartTask(string dir, bool isMaster)
@@ -1959,7 +1959,7 @@ namespace MassPortalInstaller
             }
 
             var nPsi = new ProcessStartInfo(nodeExe,
-                string.Format("--require-cmd-sig --node-id \"{0}\" --role \"{1}\" --master-host 127.0.0.1 --master-port 8444 --port 8445 --ip \"{2}\" --cert certs\\node.crt --key certs\\node.key --ca certs\\ca.crt --log-file logs\\node.log", nodeId, role, lanIp))
+                string.Format("--require-cmd-sig --node-id \"{0}\" --role \"{1}\" --master-host 127.0.0.1 --master-port 6279 --port 6281 --ip \"{2}\" --cert certs\\node.crt --key certs\\node.key --ca certs\\ca.crt --log-file logs\\node.log", nodeId, role, lanIp))
             {
                 WorkingDirectory = installDir, UseShellExecute = false, CreateNoWindow = true
             };
@@ -2054,20 +2054,20 @@ namespace MassPortalInstaller
                 string instTag = ReadInstalledTag(dir);
                 await Task.Run(() => WindowsRegistration.RegisterWindowsApp(dir, instVer, instTag, true, Log));
 
-                bool ok6277 = await ProbePortAsync(6277, 15);
+                bool ok6277 = await ProbePortAsync(6278, 15);
                 bool ok6280 = await ProbePortAsync(6280, 15);
 
                 if (ok6277 && ok6280)
                 {
                     SetProgress(100, T("Tamamlandı! Master WebUI http://127.0.0.1:6280 adresinde aktif.", "Done! Master WebUI is live at http://127.0.0.1:6280"));
-                    Log(string.Format("[OK] Master :6277={0}, WebUI :6280={1}, LAN IP={2}, Node={3}", ok6277, ok6280, lanIp, nodeId));
+                    Log(string.Format("[OK] Master :6278={0}, WebUI :6280={1}, LAN IP={2}, Node={3}", ok6277, ok6280, lanIp, nodeId));
                     _mgDirBox.Text = dir;
                     RefreshManageStatus();
                 }
                 else
                 {
                     SetProgress(100, T("Uyarı: Servis başlatıldı ama :6280 yanıt vermedi (logs\\master.log kontrol edin).", "Warning: Service started but :6280 did not respond (check logs\\master.log)."));
-                    Log(string.Format("[WARN] Probe :6277={0}, :6280={1}", ok6277, ok6280));
+                    Log(string.Format("[WARN] Probe :6278={0}, :6280={1}", ok6277, ok6280));
                 }
             }
             catch (Exception ex)
@@ -2150,7 +2150,7 @@ namespace MassPortalInstaller
                     }
                     Directory.CreateDirectory(Path.Combine(dir, "logs"));
                     var nPsi = new ProcessStartInfo(nodeExe,
-                        string.Format("--require-cmd-sig --node-id \"{0}\" --role \"{1}\" --master-host \"{2}\" --master-port 8444 --port 8445 --ip \"{3}\" --cert certs\\node.crt --key certs\\node.key --ca certs\\ca.crt --log-file logs\\node.log", nodeId, role, masterIp, lanIp))
+                        string.Format("--require-cmd-sig --node-id \"{0}\" --role \"{1}\" --master-host \"{2}\" --master-port 6279 --port 6281 --ip \"{3}\" --cert certs\\node.crt --key certs\\node.key --ca certs\\ca.crt --log-file logs\\node.log", nodeId, role, masterIp, lanIp))
                     {
                         WorkingDirectory = dir, UseShellExecute = false, CreateNoWindow = true
                     };
@@ -2161,12 +2161,12 @@ namespace MassPortalInstaller
                 string instTag = ReadInstalledTag(dir);
                 await Task.Run(() => WindowsRegistration.RegisterWindowsApp(dir, instVer, instTag, false, Log));
 
-                bool ok8445 = await ProbePortAsync(8445, 10);
+                bool ok8445 = await ProbePortAsync(6281, 10);
                 SetProgress(100, ok8445
                     ? T(string.Format("Bağlandı! '{0}' şimdi Master ({1}) panelinde çevrimiçi.", nodeId, masterIp),
                         string.Format("Connected! '{0}' is now online on Master ({1}).", nodeId, masterIp))
                     : T("Node başlatıldı; bağlantı durumu için logs\\node.log kontrol edin.", "Node started; check logs\\node.log for status."));
-                Log(string.Format("[OK] Node '{0}' enrolled & started (Master={1}, local :8445={2})", nodeId, masterIp, ok8445));
+                Log(string.Format("[OK] Node '{0}' enrolled & started (Master={1}, local :6281={2})", nodeId, masterIp, ok8445));
             }
             catch (Exception ex)
             {
@@ -2466,10 +2466,10 @@ namespace MassPortalInstaller
             if (_mgStatusText == null) return;
             var masters = Process.GetProcessesByName("mass_master");
             var nodes = Process.GetProcessesByName("mass_node");
-            bool p6277 = IsPortListening(6277);
+            bool p6277 = IsPortListening(6278);
             bool p6280 = IsPortListening(6280);
-            bool p8444 = IsPortListening(8444);
-            bool p8445 = IsPortListening(8445);
+            bool p8444 = IsPortListening(6279);
+            bool p8445 = IsPortListening(6281);
             string dir = _mgDirBox != null ? _mgDirBox.Text.Trim() : "";
             string ver = File.Exists(Path.Combine(dir, "VERSION")) ? File.ReadAllText(Path.Combine(dir, "VERSION")).Trim() : "N/A";
             string tag = File.Exists(Path.Combine(dir, "RELEASE_TAG")) ? File.ReadAllText(Path.Combine(dir, "RELEASE_TAG")).Trim() : ("v" + ver);
@@ -2487,7 +2487,7 @@ namespace MassPortalInstaller
                 string.Format("Latest GitHub: {0}\n", latestLine) +
                 string.Format("mass_master  : {0}\n", masters.Length > 0 ? "RUNNING (PID " + string.Join(",", masters.Select(p => p.Id.ToString()).ToArray()) + ")" : "STOPPED") +
                 string.Format("mass_node    : {0}\n", nodes.Length > 0 ? "RUNNING (PID " + string.Join(",", nodes.Select(p => p.Id.ToString()).ToArray()) + ")" : "STOPPED") +
-                string.Format("Ports        : :6277 Portal={0}   :6280 WebUI={1}   :8444 mTLS={2}   :8445 Node={3}",
+                string.Format("Ports        : :6278 Portal={0}   :6280 WebUI={1}   :6279 mTLS={2}   :6281 Node={3}",
                     p6277 ? "ON" : "OFF", p6280 ? "ON" : "OFF", p8444 ? "ON" : "OFF", p8445 ? "ON" : "OFF");
         }
 

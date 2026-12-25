@@ -242,7 +242,7 @@ fun DesktopRemoteDialog(
                             bwEpoch++
                         }
                         streamStatus = if (nodeOffline) {
-                            if (tr) "Düğüm (:8445) bağlı değil — yeniden deneniyor..." else "Node (:8445) not connected — retrying..."
+                            if (tr) "Düğüm (:6281) bağlı değil — yeniden deneniyor..." else "Node (:6281) not connected — retrying..."
                         } else {
                             if (tr) "H.264 yeniden bağlanıyor... (${msg.take(48)})" else "H.264 reconnecting... (${msg.take(48)})"
                         }
@@ -286,7 +286,7 @@ fun DesktopRemoteDialog(
                         delay(200L)
                     } else {
                         streamStatus = if (nodeOffline) {
-                            if (tr) "Düğüm (:8445) bağlı değil — yeniden deneniyor..." else "Node (:8445) not connected — retrying..."
+                            if (tr) "Düğüm (:6281) bağlı değil — yeniden deneniyor..." else "Node (:6281) not connected — retrying..."
                         } else {
                             if (tr) "Akış yeniden bağlanıyor... (${msg.take(48)})" else "Stream reconnecting... (${msg.take(48)})"
                         }

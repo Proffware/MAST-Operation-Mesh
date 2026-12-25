@@ -1,10 +1,10 @@
-﻿# MAST Operation Mesh — Guided <5-minute Master Bootstrap (Windows PowerShell)
+# MAST Operation Mesh — Guided <5-minute Master Bootstrap (Windows PowerShell)
 param(
     [string]$DataDir = "$env:ProgramData\MAST-Operation-Mesh",
     [string]$SanIps = "127.0.0.1",
-    [int]$PortalPort = 6277,
+    [int]$PortalPort = 6278,
     [int]$WebUiPort = 6280,
-    [int]$MtlsPort = 8444,
+    [int]$MtlsPort = 6279,
     [int]$TunnelPort = 0
 )
 

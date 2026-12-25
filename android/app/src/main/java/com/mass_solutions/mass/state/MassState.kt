@@ -293,7 +293,7 @@ data class MassPortalState(
     val fileTransfer: FileTransferProgress = FileTransferProgress(),
     val auditLogs: List<AuditLogItem> = emptyList(),
     val auditLogsLoading: Boolean = false,
-    val apiEndpoint: String = "https://192.168.1.109:6277",
+    val apiEndpoint: String = "https://192.168.1.109:6278",
     val remoteEndpoint: String = "",
     val cfAccessClientId: String = "",
     val cfAccessClientSecret: String = "",

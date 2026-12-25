@@ -5,7 +5,7 @@ chcp 65001 >nul 2>&1
 REM ==============================================================================
 REM MASS Backend - Windows Node Installer (Rack / Workstation / NAS / PC)
 REM Usage:
-REM   setup_mass_node_v3.bat [--master-ip IP] [--master-port 8444] [--port 8445]
+REM   setup_mass_node_v3.bat [--master-ip IP] [--master-port 6279] [--port 6281]
 REM                          [--node-id NAME] [--role rack^|workstation^|nas^|pc^|server] [--auto] [--rebuild]
 REM ==============================================================================
 
@@ -17,8 +17,8 @@ if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\mass-backend\VERSION" set
 if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\..\VERSION" set /p MASS_VER=<"%ROOT_DIR%\..\VERSION"
 
 set "MASTER_IP="
-set "MASTER_PORT=8444"
-set "NODE_PORT=8445"
+set "MASTER_PORT=6279"
+set "NODE_PORT=6281"
 set "NODE_ID="
 set "ROLE="
 set "JOIN_URI="

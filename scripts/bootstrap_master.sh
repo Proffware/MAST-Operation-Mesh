@@ -5,9 +5,9 @@ DOCKER_MODE=0
 DATA_DIR="${MAST_DATA_DIR:-/var/lib/mast}"
 BIND_HOST="${MAST_BIND_HOST:-0.0.0.0}"
 WEBUI_BIND_HOST="${MAST_WEBUI_BIND_HOST:-0.0.0.0}"
-PORTAL_PORT="${MAST_PORTAL_PORT:-6277}"
+PORTAL_PORT="${MAST_PORTAL_PORT:-6278}"
 WEBUI_PORT="${MAST_WEBUI_PORT:-6280}"
-MTLS_PORT="${MAST_MTLS_PORT:-8444}"
+MTLS_PORT="${MAST_MTLS_PORT:-6279}"
 TUNNEL_PORT="${MAST_TUNNEL_PORT:-0}"
 SAN_IPS="${MAST_CERT_SAN_IPS:-127.0.0.1}"
 
@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     --mtls-port) MTLS_PORT="$2"; shift 2 ;;
     --tunnel-port) TUNNEL_PORT="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: $0 [--docker] [--data-dir PATH] [--san-ips IP1,IP2] [--webui-port 6280] [--portal-port 6277] [--mtls-port 8444] [--tunnel-port 0]"
+      echo "Usage: $0 [--docker] [--data-dir PATH] [--san-ips IP1,IP2] [--webui-port 6280] [--portal-port 6278] [--mtls-port 6279] [--tunnel-port 0]"
       exit 0
       ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;

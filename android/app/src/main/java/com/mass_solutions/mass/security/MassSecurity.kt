@@ -420,7 +420,7 @@ object SecurityGuard {
             val uri = URI(s)
             val host = uri.host ?: return s
             val isIpOrLocal = host == "localhost" || host.all { it.isDigit() || it == '.' }
-            if (uri.port == -1 && isIpOrLocal) "https://$host:6277" else s
+            if (uri.port == -1 && isIpOrLocal) "https://$host:6278" else s
         } catch (_: Exception) {
             s
         }
@@ -515,7 +515,7 @@ object PortalPrefs {
 
     fun loadEndpoint(ctx: Context): String =
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ENDPOINT, "https://192.168.1.109:6277") ?: "https://192.168.1.109:6277"
+            .getString(KEY_ENDPOINT, "https://192.168.1.109:6278") ?: "https://192.168.1.109:6278"
 
     fun loadRemoteEndpoint(ctx: Context): String =
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)

@@ -7,7 +7,7 @@
 ---
 
 ## 1. Problem Statement
-Currently, `mass_master` initiates direct mTLS HTTPS connections to each `mass_node` (`node_control_urls_[node_id]`, port `8445`). This works on LANs and VPNs (Tailscale/WireGuard), but fails when an edge node sits behind residential NAT, corporate egress firewalls, or CGNAT with no routable inbound IP. Furthermore, keeping an inbound `:8445` listener open on every edge node creates unnecessary LAN lateral-movement exposure for tunnel-managed hosts.
+Currently, `mass_master` initiates direct mTLS HTTPS connections to each `mass_node` (`node_control_urls_[node_id]`, port `6281`). This works on LANs and VPNs (Tailscale/WireGuard), but fails when an edge node sits behind residential NAT, corporate egress firewalls, or CGNAT with no routable inbound IP. Furthermore, keeping an inbound `:6281` listener open on every edge node creates unnecessary LAN lateral-movement exposure for tunnel-managed hosts.
 
 ---
 
@@ -15,22 +15,22 @@ Currently, `mass_master` initiates direct mTLS HTTPS connections to each `mass_n
 
 ```
   [WebUI Browser] --(TLS 1.3 + Cookie + CSRF :6280)--> [mass_master (WebUI/API)]
-  [Android App]   --(TLS 1.3 + E2E + ECDSA :6277)----> [mass_master (Portal)]
+  [Android App]   --(TLS 1.3 + E2E + ECDSA :6278)----> [mass_master (Portal)]
                                                               |
                                              (Internal IPC / mTLS Control)
                                                               |
                                                       [mass_tunnel / mass_relay]
-                                                 (Isolated Process & Port :8446 / :443)
+                                                 (Isolated Process & Port :6282 / :443)
                                                               ^
   [NAT / Egress Firewall / HTTP CONNECT Proxy] ---------------|  (Outbound TCP/443 ONLY)
                                                               |
                                                         [mass_node]
-                                              (tunnel-only mode: :8445 CLOSED)
+                                              (tunnel-only mode: :6281 CLOSED)
 ```
 
 ### 2.1 Process & Port Isolation (Separate from WebUI)
 - The agent tunnel listener **MUST NOT** share the WebUI HTTP listener (`:6280`), thread pool, cookie auth middleware, or attack surface.
-- It runs either as a **separate dedicated process (`mass_relay`)** or at minimum as an **isolated TLS 1.3 mTLS listener on a dedicated port** (`:8446` internally or `:443` externally) with its own bounded socket/memory budget and zero browser-facing routes.
+- It runs either as a **separate dedicated process (`mass_relay`)** or at minimum as an **isolated TLS 1.3 mTLS listener on a dedicated port** (`:6282` internally or `:443` externally) with its own bounded socket/memory budget and zero browser-facing routes.
 
 ### 2.2 Transport Justification: Model A (Raw TLS + HTTP CONNECT) vs. Model B (WebSocket)
 1. **Model A — Raw TLS 1.3 mTLS over TCP/443 with HTTP `CONNECT` Proxy Support (Preferred Default):**
@@ -44,12 +44,12 @@ Currently, `mass_master` initiates direct mTLS HTTPS connections to each `mass_n
    - Because `mass_node` strictly enforces **TLS 1.3 mTLS client certificates AND pinned Root CA SHA-256 verification**, tunnels **WILL NOT WORK through SSL/TLS-inspecting MITM proxies** that re-sign outbound TLS with a corporate proxy CA.
    - Pinning and mTLS will **never** be weakened to accommodate TLS inspection. In TLS-inspecting networks, administrators must configure an explicit **SSL-inspection bypass rule** for the Mast Operation Mesh Master/Relay FQDN.
 
-### 2.3 Tunnel-Only Node Mode (Disabling Inbound `:8445`)
-- Currently `mass_node` unconditionally binds `:8445` (`backend/src/node/node_agent.cpp:43, 1117`).
+### 2.3 Tunnel-Only Node Mode (Disabling Inbound `:6281`)
+- Currently `mass_node` unconditionally binds `:6281` (`backend/src/node/node_agent.cpp:43, 1117`).
 - Add explicit `--transport-mode` flag on `mass_node`:
-  - `tunnel-only` (**default for NAT/internet nodes**): `node_svr.listen(..., 8445)` is **never started** (`0` open inbound listening sockets on the host).
-  - `hybrid`: Outbound tunnel + optional LAN `:8445` direct fast-path (explicit opt-in only).
-  - `direct-only`: Legacy LAN/VPN `:8445` mode.
+  - `tunnel-only` (**default for NAT/internet nodes**): `node_svr.listen(..., 6281)` is **never started** (`0` open inbound listening sockets on the host).
+  - `hybrid`: Outbound tunnel + optional LAN `:6281` direct fast-path (explicit opt-in only).
+  - `direct-only`: Legacy LAN/VPN `:6281` mode.
 
 ---
 
@@ -403,7 +403,7 @@ Before any production release enabling NAT/internet tunnels, an **independent ex
 - Strict frame (`64 KB` / `256 KB`) & CSR (`8 KB`) caps + `fuzz_tunnel_frame.cpp` & `fuzz_enrollment_csr.cpp`.
 
 ### Stage 6B — Control Channel Only (`mass_node` Outbound Tunnel Agent) — *Awaiting Approval After 6-0*
-- `--transport-mode=tunnel-only` (`:8445` closed), HTTP `CONNECT` proxy support, mandatory `origin_sig` default for destructive & `shell.exec`.
+- `--transport-mode=tunnel-only` (`:6281` closed), HTTP `CONNECT` proxy support, mandatory `origin_sig` default for destructive & `shell.exec`.
 - Bounded persistent `node_nonce_cache.db` (16,384 cap, fail-closed) + monotonic `highest_seen_issued_at` clock-rollback detection + CNG/TPM non-exportable key support.
 
 ### Stage 6C — Interactive Data Streams (`Desktop`, `Console`, `Files`) — *Separate Gate AFTER 6A & 6B VM Verification & Independent Security Review*

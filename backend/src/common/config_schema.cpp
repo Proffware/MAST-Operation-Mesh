@@ -64,11 +64,11 @@ const std::vector<SettingDef>& global_config_schema() {
     static const std::vector<SettingDef> kSchema = {
         {"startup.bind_host", "Master Bind Host", "Startup", "backend", "string", "0.0.0.0",
          std::nullopt, std::nullopt, R"(^[0-9a-zA-Z.:\-]+$)", {}, "MASS_BIND_HOST",
-         "Interface address for Portal HTTPS (:6277) and Node mTLS (:8444) listeners.", true, false},
-        {"startup.portal_port", "Portal HTTPS Port", "Startup", "backend", "number", 6277,
+         "Interface address for Portal HTTPS (:6278) and Node mTLS (:6279) listeners.", true, false},
+        {"startup.portal_port", "Portal HTTPS Port", "Startup", "backend", "number", 6278,
          1.0, 65535.0, "", {}, "MASS_PORTAL_PORT",
          "TLS 1.3 HTTPS port used by Android companion app and node enrollment.", true, false},
-        {"startup.node_mtls_port", "Node mTLS Port", "Startup", "backend", "number", 8444,
+        {"startup.node_mtls_port", "Node mTLS Port", "Startup", "backend", "number", 6279,
          1.0, 65535.0, "", {}, "MASS_NODE_PORT",
          "Mutual-TLS port for persistent edge node heartbeats and telemetry.", true, false},
         {"startup.webui_enabled", "Enable Master WebUI", "Startup", "backend", "boolean", true,
@@ -98,7 +98,7 @@ const std::vector<SettingDef>& global_config_schema() {
          "Maximum auth challenge requests per source IP per minute.", true, false},
         {"network.tunnel_port", "NAT Tunnel mTLS Port", "Network", "backend", "number", 0,
          0.0, 65535.0, "", {}, "MASS_TUNNEL_PORT",
-         "Optional dedicated TLS 1.3 mTLS tunnel port for nodes behind NAT/relays (0 = disabled, e.g. 8446).", true, false},
+         "Optional dedicated TLS 1.3 mTLS tunnel port for nodes behind NAT/relays (0 = disabled, e.g. 6282).", true, false},
 
         {"runtime.log_level", "Log Level", "Backend/Runtime", "backend", "enum", "info",
          std::nullopt, std::nullopt, "", {"error", "warn", "info", "debug"}, "MASS_LOG_LEVEL",

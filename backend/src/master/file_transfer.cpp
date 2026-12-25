@@ -37,7 +37,7 @@ namespace mass::master {
 
 namespace {
 
-std::pair<std::string, int> parse_host_port(const std::string& url, int default_port = 8445) {
+std::pair<std::string, int> parse_host_port(const std::string& url, int default_port = 6281) {
     std::string s = url;
     const auto scheme_pos = s.find("://");
     if (scheme_pos != std::string::npos) {
@@ -62,7 +62,7 @@ std::unique_ptr<httplib::SSLClient> make_mtls_client(
     const std::string& client_cert_path,
     const std::string& client_key_path,
     const std::string& expected_node_cn = "") {
-    const auto [host, port] = parse_host_port(url, 8445);
+    const auto [host, port] = parse_host_port(url, 6281);
     auto cli = std::make_unique<httplib::SSLClient>(host, port, client_cert_path, client_key_path);
     cli->set_ca_cert_path(ca_cert_path);
     cli->enable_server_certificate_verification(true);
