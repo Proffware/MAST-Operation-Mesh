@@ -2,7 +2,14 @@
 
 #include "mass/config_schema.hpp"
 #include "mass/crypto.hpp"
+#include "mass/oidc.hpp"
 #include "mass/pc_control.hpp"
+#include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/ec.h>
+#include <openssl/ecdsa.h>
+#include <openssl/evp.h>
+#include <openssl/rsa.h>
 #include "mass/rmm.hpp"
 #include "mass/rmm_store.hpp"
 #include "mass/rmm_tools.hpp"
@@ -1699,7 +1706,7 @@ TEST(UnifiedConfigSchemaTest, AtomicPersistenceValidationSecretMaskingAndRestart
     EXPECT_EQ(store2.get_string("security.cf_access_client_secret"), "TOP_SECRET_CF_999");
 
     EXPECT_FALSE(store2.patch({{"startup.webui_port", 99999}}).ok);
-    EXPECT_FALSE(store2.patch({{"startup.webui_port", 6277}}).ok);
+    EXPECT_FALSE(store2.patch({{"startup.webui_port", 6278}}).ok);
     EXPECT_FALSE(store2.patch({{"thresholds.cpu_warn_pct", 95}, {"thresholds.cpu_crit_pct", 90}}).ok);
     EXPECT_FALSE(store2.patch({{"nonexistent.key", 123}}).ok);
 
@@ -1962,4 +1969,171 @@ TEST(RmmV7Test, P1TotpReplayProtectionHmacTemplatesAndSsrfAllowlist) {
     const auto denied_lan = validate_outbound_url_with_allowlist(
         "https://192.168.1.50/hook", false, false, {"10.0.0.0/8"});
     EXPECT_FALSE(denied_lan.allowed);
+}
+
+namespace {
+
+std::string oidc_bn_to_b64url(const BIGNUM* bn, std::size_t pad_to = 0) {
+    const int n = BN_num_bytes(bn);
+    const std::size_t sz = std::max<std::size_t>(pad_to, static_cast<std::size_t>(std::max(0, n)));
+    std::vector<std::uint8_t> buf(sz, 0);
+    if (n > 0) {
+        BN_bn2bin(bn, buf.data() + (sz - static_cast<std::size_t>(n)));
+    }
+    return mass::crypto::base64url_encode(std::span<const std::uint8_t>(buf.data(), buf.size()));
+}
+
+std::string oidc_b64url_str(const std::string& s) {
+    return mass::crypto::base64url_encode(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(s.data()), s.size()));
+}
+
+std::string mint_test_jwt(EVP_PKEY* pkey, const std::string& alg, const std::string& kid, const nlohmann::json& claims) {
+    const nlohmann::json hdr = {{"alg", alg}, {"typ", "JWT"}, {"kid", kid}};
+    const std::string input = oidc_b64url_str(hdr.dump()) + "." + oidc_b64url_str(claims.dump());
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    std::size_t sig_len = 0;
+    EXPECT_EQ(EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, pkey), 1);
+    EXPECT_EQ(EVP_DigestSign(ctx, nullptr, &sig_len,
+                             reinterpret_cast<const unsigned char*>(input.data()), input.size()), 1);
+    std::vector<std::uint8_t> sig(sig_len);
+    EXPECT_EQ(EVP_DigestSign(ctx, sig.data(), &sig_len,
+                             reinterpret_cast<const unsigned char*>(input.data()), input.size()), 1);
+    sig.resize(sig_len);
+    EVP_MD_CTX_free(ctx);
+
+    if (alg == "ES256") {
+        const unsigned char* p = sig.data();
+        ECDSA_SIG* es = d2i_ECDSA_SIG(nullptr, &p, static_cast<long>(sig.size()));
+        EXPECT_NE(es, nullptr);
+        const BIGNUM* r = nullptr;
+        const BIGNUM* s = nullptr;
+        ECDSA_SIG_get0(es, &r, &s);
+        std::vector<std::uint8_t> p1363(64, 0);
+        BN_bn2binpad(r, p1363.data(), 32);
+        BN_bn2binpad(s, p1363.data() + 32, 32);
+        ECDSA_SIG_free(es);
+        return input + "." + mass::crypto::base64url_encode(std::span<const std::uint8_t>(p1363.data(), p1363.size()));
+    }
+    return input + "." + mass::crypto::base64url_encode(std::span<const std::uint8_t>(sig.data(), sig.size()));
+}
+
+} // namespace
+
+TEST(OidcSecurityTest, PkceJwksRs256Es256AndNegativeCases) {
+    const auto pkce = mass::oidc::generate_pkce_s256();
+    EXPECT_GE(pkce.code_verifier.size(), 43u);
+    const auto expect_dig = mass::crypto::sha256_bytes(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(pkce.code_verifier.data()), pkce.code_verifier.size()));
+    EXPECT_EQ(pkce.code_challenge, mass::crypto::base64url_encode(std::span<const std::uint8_t>(expect_dig.data(), expect_dig.size())));
+
+    const std::int64_t now = 1750000000;
+    const std::string iss = "https://idp.example.com/realms/mast";
+    const std::string aud = "mast-webui";
+    const std::string nonce = "nonce-12345";
+    const nlohmann::json valid_claims = {
+        {"iss", iss}, {"aud", aud}, {"sub", "user-42"}, {"email", "ops@example.com"},
+        {"exp", now + 300}, {"nbf", now - 10}, {"iat", now}, {"nonce", nonce},
+        {"groups", nlohmann::json::array({"mast-admins"})}
+    };
+
+    EVP_PKEY* rsa_key = EVP_RSA_gen(2048);
+    ASSERT_NE(rsa_key, nullptr);
+    BIGNUM* rsa_n = nullptr;
+    BIGNUM* rsa_e = nullptr;
+    ASSERT_EQ(EVP_PKEY_get_bn_param(rsa_key, OSSL_PKEY_PARAM_RSA_N, &rsa_n), 1);
+    ASSERT_EQ(EVP_PKEY_get_bn_param(rsa_key, OSSL_PKEY_PARAM_RSA_E, &rsa_e), 1);
+    const nlohmann::json rsa_jwk = {
+        {"kty", "RSA"}, {"use", "sig"}, {"kid", "rsa-1"},
+        {"n", oidc_bn_to_b64url(rsa_n)}, {"e", oidc_bn_to_b64url(rsa_e)}
+    };
+    BN_free(rsa_n);
+    BN_free(rsa_e);
+
+    EVP_PKEY* ec_key = EVP_EC_gen("P-256");
+    ASSERT_NE(ec_key, nullptr);
+    BIGNUM* ec_x = nullptr;
+    BIGNUM* ec_y = nullptr;
+    ASSERT_EQ(EVP_PKEY_get_bn_param(ec_key, OSSL_PKEY_PARAM_EC_PUB_X, &ec_x), 1);
+    ASSERT_EQ(EVP_PKEY_get_bn_param(ec_key, OSSL_PKEY_PARAM_EC_PUB_Y, &ec_y), 1);
+    const nlohmann::json ec_jwk = {
+        {"kty", "EC"}, {"use", "sig"}, {"crv", "P-256"}, {"kid", "ec-1"},
+        {"x", oidc_bn_to_b64url(ec_x, 32)}, {"y", oidc_bn_to_b64url(ec_y, 32)}
+    };
+    BN_free(ec_x);
+    BN_free(ec_y);
+
+    const nlohmann::json jwks = {{"keys", nlohmann::json::array({rsa_jwk, ec_jwk})}};
+
+    const std::string rs_jwt = mint_test_jwt(rsa_key, "RS256", "rsa-1", valid_claims);
+    const auto rs_ok = mass::oidc::verify_oidc_id_token(rs_jwt, jwks, iss, aud, nonce, now);
+    EXPECT_TRUE(rs_ok.ok) << rs_ok.error;
+    EXPECT_EQ(rs_ok.alg, "RS256");
+
+    const std::string es_jwt = mint_test_jwt(ec_key, "ES256", "ec-1", valid_claims);
+    const auto es_ok = mass::oidc::verify_oidc_id_token(es_jwt, jwks, iss, aud, nonce, now);
+    EXPECT_TRUE(es_ok.ok) << es_ok.error;
+    EXPECT_EQ(es_ok.alg, "ES256");
+
+    const std::string none_jwt = oidc_b64url_str(R"({"alg":"none"})") + "." + oidc_b64url_str(valid_claims.dump()) + ".sig";
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(none_jwt, jwks, iss, aud, nonce, now).ok);
+
+    const std::string hs_jwt = oidc_b64url_str(R"({"alg":"HS256","kid":"rsa-1"})") + "." + oidc_b64url_str(valid_claims.dump()) + ".c2ln";
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(hs_jwt, jwks, iss, aud, nonce, now).ok);
+
+    std::string tampered = rs_jwt;
+    const auto sig_dot = tampered.rfind('.');
+    ASSERT_NE(sig_dot, std::string::npos);
+    const std::size_t flip_idx = sig_dot + 12;
+    ASSERT_LT(flip_idx, tampered.size());
+    tampered[flip_idx] = (tampered[flip_idx] == 'A') ? 'B' : 'A';
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(tampered, jwks, iss, aud, nonce, now).ok);
+
+    auto exp_claims = valid_claims;
+    exp_claims["exp"] = now - 300;
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(mint_test_jwt(rsa_key, "RS256", "rsa-1", exp_claims), jwks, iss, aud, nonce, now).ok);
+
+    auto nbf_claims = valid_claims;
+    nbf_claims["nbf"] = now + 300;
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(mint_test_jwt(rsa_key, "RS256", "rsa-1", nbf_claims), jwks, iss, aud, nonce, now).ok);
+
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(rs_jwt, jwks, "https://evil.example.com", aud, nonce, now).ok);
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(rs_jwt, jwks, iss, "other-client", nonce, now).ok);
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(rs_jwt, jwks, iss, aud, "wrong-nonce", now).ok);
+
+    auto multi_aud = valid_claims;
+    multi_aud["aud"] = nlohmann::json::array({aud, "other-aud"});
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(mint_test_jwt(rsa_key, "RS256", "rsa-1", multi_aud), jwks, iss, aud, nonce, now).ok);
+    multi_aud["azp"] = aud;
+    EXPECT_TRUE(mass::oidc::verify_oidc_id_token(mint_test_jwt(rsa_key, "RS256", "rsa-1", multi_aud), jwks, iss, aud, nonce, now).ok);
+
+    EVP_PKEY* weak_rsa = EVP_RSA_gen(1024);
+    ASSERT_NE(weak_rsa, nullptr);
+    BIGNUM* wn = nullptr;
+    BIGNUM* we = nullptr;
+    ASSERT_EQ(EVP_PKEY_get_bn_param(weak_rsa, OSSL_PKEY_PARAM_RSA_N, &wn), 1);
+    ASSERT_EQ(EVP_PKEY_get_bn_param(weak_rsa, OSSL_PKEY_PARAM_RSA_E, &we), 1);
+    const nlohmann::json weak_jwks = {{"keys", nlohmann::json::array({
+        {{"kty", "RSA"}, {"use", "sig"}, {"kid", "weak-1"}, {"n", oidc_bn_to_b64url(wn)}, {"e", oidc_bn_to_b64url(we)}}
+    })}};
+    BN_free(wn);
+    BN_free(we);
+    EXPECT_FALSE(mass::oidc::verify_oidc_id_token(mint_test_jwt(weak_rsa, "RS256", "weak-1", valid_claims), weak_jwks, iss, aud, nonce, now).ok);
+    EVP_PKEY_free(weak_rsa);
+
+    const nlohmann::json rmap = {{"mast-admins", "admin"}, {"default", "admin"}};
+    const auto m_ok = mass::oidc::map_oidc_claims_to_rbac(valid_claims, "groups", rmap);
+    EXPECT_TRUE(m_ok.ok);
+    EXPECT_EQ(m_ok.role, "admin");
+    auto no_grp = valid_claims;
+    no_grp["groups"] = nlohmann::json::array({"random-group"});
+    EXPECT_FALSE(mass::oidc::map_oidc_claims_to_rbac(no_grp, "groups", rmap).ok);
+    EXPECT_FALSE(mass::oidc::map_oidc_claims_to_rbac(valid_claims, "groups", nlohmann::json::object()).ok);
+
+    mass::oidc::OidcDiscoveryCache cache;
+    const auto ssrf = cache.fetch_discovery("http://169.254.169.254/latest/meta-data", false);
+    EXPECT_FALSE(ssrf.ok);
+
+    EVP_PKEY_free(rsa_key);
+    EVP_PKEY_free(ec_key);
 }

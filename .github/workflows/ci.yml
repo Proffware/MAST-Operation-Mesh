@@ -102,7 +102,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
           cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 \
             backend/src/common/crypto.cpp backend/src/common/auth.cpp backend/src/common/db.cpp \
-            backend/src/common/tunnel_protocol.cpp backend/src/common/rmm.cpp
+            backend/src/common/tunnel_protocol.cpp backend/src/common/rmm.cpp backend/src/common/oidc.cpp
       - name: Set up JDK 21 for Kotlin CodeQL
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v5

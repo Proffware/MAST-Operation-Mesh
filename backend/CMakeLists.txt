@@ -122,6 +122,7 @@ add_library(mass_core STATIC
     src/common/rmm.cpp
     src/common/config_schema.cpp
     src/common/tunnel_protocol.cpp
+    src/common/oidc.cpp
 )
 
 target_include_directories(mass_core
@@ -135,6 +136,8 @@ target_link_libraries(mass_core
         OpenSSL::Crypto
         nlohmann_json::nlohmann_json
         Threads::Threads
+    PRIVATE
+        httplib::httplib
 )
 mass_apply_compiler_flags(mass_core)
 
@@ -196,6 +199,7 @@ add_executable(mass_node
     src/node/pc_control.cpp
     src/node/rmm_tools.cpp
     src/node/node_agent.cpp
+    src/common/tunnel_client.cpp
     src/master/ssa_client.cpp
 )
 
@@ -260,6 +264,8 @@ if(MASS_BUILD_TESTS)
         tests/test_rmm_v7.cpp
         tests/test_stage6_0_enrollment.cpp
         tests/test_tunnel_protocol.cpp
+        src/common/tunnel_client.cpp
+        src/master/tunnel_manager.cpp
         src/node/shell_session.cpp
         src/node/remote_desktop.cpp
         src/node/pc_control.cpp
