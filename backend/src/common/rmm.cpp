@@ -2004,8 +2004,8 @@ UrlValidationResult validate_outbound_url(
 
 
 int compare_semver(const std::string& a, const std::string& b) {
-    auto parse_parts = [](std::string s) -> std::tuple<int, int, int> {
-        s = trim_ascii(s);
+    auto parse_parts = [](const std::string& in) -> std::tuple<int, int, int> {
+        std::string s = trim_ascii(in);
         if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(s.begin());
         const auto dash = s.find('-');
         if (dash != std::string::npos) s.resize(dash);
@@ -2412,6 +2412,14 @@ void load_windows_root_cas(SSL_CTX* ctx) {
 
 } // namespace
 
+void load_windows_root_cas(void* ssl_ctx_ptr) {
+#ifdef _WIN32
+    load_windows_root_cas(static_cast<SSL_CTX*>(ssl_ctx_ptr));
+#else
+    (void)ssl_ctx_ptr;
+#endif
+}
+
 SmtpValidationResult validate_smtp_config(const nlohmann::json& cfg, bool resolve_dns) {
     SmtpValidationResult out;
     if (!cfg.is_object()) {
@@ -2810,7 +2818,10 @@ std::optional<std::string> generate_totp_sha1(
 
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int dlen = 0;
-    if (!HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), msg, sizeof(msg), digest, &dlen) || dlen < 20) {
+    const unsigned char* hm = HMAC(EVP_sha1(), key.data(), static_cast<int>(key.size()), msg, sizeof(msg), digest, &dlen);
+    crypto::secure_zero(key.data(), key.size());
+    if (!hm || dlen < 20) {
+        crypto::secure_zero(digest, sizeof(digest));
         return std::nullopt;
     }
 
@@ -2820,6 +2831,7 @@ std::optional<std::string> generate_totp_sha1(
         ((static_cast<std::uint32_t>(digest[offset + 1]) & 0xFFU) << 16) |
         ((static_cast<std::uint32_t>(digest[offset + 2]) & 0xFFU) << 8) |
         (static_cast<std::uint32_t>(digest[offset + 3]) & 0xFFU);
+    crypto::secure_zero(digest, sizeof(digest));
 
     std::uint32_t mod = 1;
     for (int i = 0; i < digits; ++i) mod *= 10U;

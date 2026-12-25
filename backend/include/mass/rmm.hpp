@@ -471,4 +471,6 @@ UrlValidationResult validate_outbound_url_with_allowlist(
     bool resolve_dns,
     const std::vector<std::string>& allow_private_cidrs);
 
+void load_windows_root_cas(void* ssl_ctx_ptr);
+
 } // namespace mass::rmm

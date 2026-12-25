@@ -1,8 +1,10 @@
+#include "mass/node_config.hpp"
 #include "mass/pc_control.hpp"
 #include "mass/rmm_tools.hpp"
 #include "mass/rotating_log.hpp"
 #include "mass/shell_session.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <fstream>
 #include <iostream>
@@ -16,36 +18,30 @@
 #include <windows.h>
 #endif
 
-namespace mass::node {
-struct NodeConfig {
-    std::string node_id = "node-01";
-    std::string role = "workstation";
-    std::string master_host = "127.0.0.1";
-    int master_mtls_port = 8444;
-    std::string listen_host = "0.0.0.0";
-    int listen_port = 8445;
-    std::string advertised_ip = "127.0.0.1";
-    std::string cert_path = "certs/node.crt";
-    std::string key_path = "certs/node.key";
-    std::string ca_cert_path = "certs/ca.crt";
-    int telemetry_interval_sec = 5;
-    std::vector<std::string> allowed_roots;
-    std::string log_file;
-    std::size_t log_max_bytes = 10 * 1024 * 1024;
-    bool require_cmd_sig = true;
-    std::string pinned_phone_pubkey_path;
-    std::string pinned_ide_pubkey_path;
-    std::vector<std::string> allowed_controller_cns = {"mass-master"};
-    std::vector<std::string> shell_allowlist;
-    bool allow_unsafe_shell_interpreters = false;
-    std::vector<std::string> ai_endpoints;
-    std::string transport_mode = "auto"; // auto | direct | tunnel-only
-    std::string relay_endpoint;          // optional host:port for outbound mTLS tunnel
-};
-
-int run_node_daemon(const NodeConfig& cfg);
-bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& join_uri);
-} // namespace mass::node
+namespace {
+int parse_safe_int(const std::string& s, int fallback, int lo = 1, int hi = 65535) {
+    if (s.empty()) return fallback;
+    try {
+        std::size_t idx = 0;
+        const long long v = std::stoll(s, &idx);
+        if (idx != s.size()) return fallback;
+        return static_cast<int>(std::clamp<long long>(v, lo, hi));
+    } catch (...) {
+        return fallback;
+    }
+}
+std::size_t parse_safe_size(const std::string& s, std::size_t fallback) {
+    if (s.empty()) return fallback;
+    try {
+        std::size_t idx = 0;
+        const unsigned long long v = std::stoull(s, &idx);
+        if (idx != s.size()) return fallback;
+        return static_cast<std::size_t>(v);
+    } catch (...) {
+        return fallback;
+    }
+}
+} // namespace
 
 #ifdef _WIN32
 namespace {
@@ -148,17 +144,18 @@ int main(int argc, char* argv[]) {
         else if (arg == "--enroll" || arg == "--join") enroll_uri = next();
         else if (arg == "--enroll-only") enroll_only = true;
         else if (arg == "--master-host") cfg.master_host = next();
-        else if (arg == "--master-port") cfg.master_mtls_port = std::stoi(next());
+        else if (arg == "--master-port") cfg.master_mtls_port = parse_safe_int(next(), cfg.master_mtls_port);
+        else if (arg == "--tunnel-port") cfg.master_tunnel_port = parse_safe_int(next(), cfg.master_tunnel_port, 0, 65535);
         else if (arg == "--transport-mode") cfg.transport_mode = next();
         else if (arg == "--relay" || arg == "--tunnel-endpoint") cfg.relay_endpoint = next();
         else if (arg == "--listen-host") cfg.listen_host = next();
-        else if (arg == "--port") cfg.listen_port = std::stoi(next());
+        else if (arg == "--port") cfg.listen_port = parse_safe_int(next(), cfg.listen_port);
         else if (arg == "--ip") cfg.advertised_ip = next();
         else if (arg == "--cert") cfg.cert_path = next();
         else if (arg == "--key") cfg.key_path = next();
         else if (arg == "--ca") cfg.ca_cert_path = next();
         else if (arg == "--log-file") cfg.log_file = next();
-        else if (arg == "--log-max-bytes") cfg.log_max_bytes = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--log-max-bytes") cfg.log_max_bytes = parse_safe_size(next(), cfg.log_max_bytes);
         else if (arg == "--require-cmd-sig") cfg.require_cmd_sig = true;
         else if (arg == "--allow-unsigned-cmd") cfg.require_cmd_sig = false;
         else if (arg == "--allow-unsafe-shell-interpreters") cfg.allow_unsafe_shell_interpreters = true;

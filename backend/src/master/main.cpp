@@ -18,6 +18,30 @@
 
 namespace {
 
+int parse_safe_int(const std::string& s, int fallback, int lo = 1, int hi = 65535) {
+    if (s.empty()) return fallback;
+    try {
+        std::size_t idx = 0;
+        const long long v = std::stoll(s, &idx);
+        if (idx != s.size()) return fallback;
+        return static_cast<int>(std::clamp<long long>(v, lo, hi));
+    } catch (...) {
+        return fallback;
+    }
+}
+
+std::size_t parse_safe_size(const std::string& s, std::size_t fallback) {
+    if (s.empty()) return fallback;
+    try {
+        std::size_t idx = 0;
+        const unsigned long long v = std::stoull(s, &idx);
+        if (idx != s.size()) return fallback;
+        return static_cast<std::size_t>(v);
+    } catch (...) {
+        return fallback;
+    }
+}
+
 #ifdef _WIN32
 struct WinsockGuard {
     bool ok = false;
@@ -74,6 +98,7 @@ int main(int argc, char* argv[]) {
         cfg.bind_host = boot_cfg.get_string("startup.bind_host");
         cfg.portal_port = boot_cfg.get_int("startup.portal_port");
         cfg.node_mtls_port = boot_cfg.get_int("startup.node_mtls_port");
+        cfg.tunnel_port = boot_cfg.get_int("network.tunnel_port");
         cfg.enable_webui = boot_cfg.get_bool("startup.webui_enabled");
         cfg.webui_bind_host = boot_cfg.get_string("startup.webui_bind_host");
         cfg.webui_port = boot_cfg.get_int("startup.webui_port");
@@ -110,10 +135,10 @@ int main(int argc, char* argv[]) {
         auto next = [&]() -> std::string {
             return (i + 1 < argc) ? std::string(argv[++i]) : "";
         };
-        if (arg == "--port") cfg.portal_port = std::stoi(next());
+        if (arg == "--port") cfg.portal_port = parse_safe_int(next(), cfg.portal_port);
         else if (arg == "--bind") cfg.bind_host = next();
-        else if (arg == "--node-port") cfg.node_mtls_port = std::stoi(next());
-        else if (arg == "--tunnel-port") cfg.tunnel_port = std::stoi(next());
+        else if (arg == "--node-port") cfg.node_mtls_port = parse_safe_int(next(), cfg.node_mtls_port);
+        else if (arg == "--tunnel-port") cfg.tunnel_port = parse_safe_int(next(), cfg.tunnel_port, 0, 65535);
         else if (arg == "--trusted-relay-ips") {
             cfg.trusted_relay_ips.clear();
             std::string cur;
@@ -134,11 +159,11 @@ int main(int argc, char* argv[]) {
         else if (arg == "--ca") cfg.ca_cert_path = next();
         else if (arg == "--enable-discovery") cfg.enable_discovery = true;
         else if (arg == "--log-file") cfg.log_file = next();
-        else if (arg == "--log-max-bytes") cfg.log_max_bytes = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--log-max-bytes") cfg.log_max_bytes = parse_safe_size(next(), cfg.log_max_bytes);
         else if (arg == "--remote-url") cfg.remote_url_override = next();
-        else if (arg == "--max-payload-mb") cfg.max_payload_bytes = static_cast<std::size_t>(std::stoull(next())) * 1024ULL * 1024ULL;
-        else if (arg == "--pair-rate-limit") cfg.pair_rate_limit_per_min = static_cast<std::size_t>(std::stoull(next()));
-        else if (arg == "--challenge-rate-limit") cfg.challenge_rate_limit_per_min = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--max-payload-mb") cfg.max_payload_bytes = parse_safe_size(next(), cfg.max_payload_bytes / (1024ULL * 1024ULL)) * 1024ULL * 1024ULL;
+        else if (arg == "--pair-rate-limit") cfg.pair_rate_limit_per_min = parse_safe_size(next(), cfg.pair_rate_limit_per_min);
+        else if (arg == "--challenge-rate-limit") cfg.challenge_rate_limit_per_min = parse_safe_size(next(), cfg.challenge_rate_limit_per_min);
         else if (arg == "--require-e2e") cfg.require_e2e = true;
         else if (arg == "--allow-plaintext-e2e") cfg.require_e2e = false;
         else if (arg == "--allow-plaintext-tunnel") cfg.allow_plaintext_tunnel = true;
@@ -153,7 +178,7 @@ int main(int argc, char* argv[]) {
         else if (arg == "--allow-unsigned-ide") cfg.require_ide_sig = false;
         else if (arg == "--allow-shared-node-cert") cfg.enforce_node_cert_cn = false;
         else if (arg == "--disable-webui") cfg.enable_webui = false;
-        else if (arg == "--webui-port") cfg.webui_port = std::stoi(next());
+        else if (arg == "--webui-port") cfg.webui_port = parse_safe_int(next(), cfg.webui_port);
         else if (arg == "--webui-bind") cfg.webui_bind_host = next();
         else if (arg == "--webui-token") cfg.webui_token = next();
         else if (arg == "--webui-dir") cfg.webui_dir = next();

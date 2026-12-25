@@ -1746,7 +1746,7 @@
     const sel = $('dt-monitor');
     if (r.ok && r.data.monitors && r.data.monitors.length) {
       state.desktop.monitors = r.data.monitors;
-      sel.innerHTML = r.data.monitors.map(m => `<option value="${m.index}">Monitor ${m.index + 1} (${m.width}x${m.height})${m.primary ? ' · Primary' : ''}</option>`).join('');
+      sel.innerHTML = r.data.monitors.map(m => `<option value="${Number(m.index)}">Monitor ${Number(m.index) + 1} (${Number(m.width)}x${Number(m.height)})${m.primary ? ' · Primary' : ''}</option>`).join('');
       if (state.desktop.monitor >= r.data.monitors.length) state.desktop.monitor = 0;
       sel.value = String(state.desktop.monitor);
     } else {
@@ -2478,7 +2478,7 @@
     s = esc(s);
     s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
       const u = url.trim();
-      if (/^(https?:\/\/|\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(u)) {
+      if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(u)) {
         return `<img class="md-img" src="${u}" alt="${alt}" loading="lazy">`;
       }
       return alt;
@@ -6940,6 +6940,13 @@
       const r = await api('/api/auth/status');
       state.passwordConfigured = !!(r.data && r.data.password_configured);
       state.isLocalClient = (r.data && r.data.is_local_client !== undefined) ? !!r.data.is_local_client : true;
+      try {
+        const os = await api('/api/auth/oidc/status');
+        const btn = $('oidc-login-btn');
+        if (btn && os.ok && os.data && os.data.enabled && os.data.callback_implemented) {
+          btn.classList.remove('hidden');
+        }
+      } catch (_) {}
       if (r.ok && r.data.authenticated) {
         state.csrf = r.data.csrf_token || '';
         updateOperatorBadge(r.data.username, r.data.role);

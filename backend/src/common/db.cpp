@@ -529,20 +529,24 @@ bool Database::revoke_node_join_token(const std::string& token_id, std::int64_t 
 bool Database::revoke_cert(const std::string& serial, const std::string& node_id, const std::string& reason) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || serial.empty()) return false;
+    std::string norm_serial = serial;
+    for (char& c : norm_serial) {
+        if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    }
     auto stmt = prepare(db_.get(),
         "INSERT OR REPLACE INTO revoked_certs (serial, node_id, revoked_at, reason) "
         "VALUES (?, ?, unixepoch('now'), ?);");
     if (!stmt) return false;
-    sqlite3_bind_text(stmt.get(), 1, serial.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 1, norm_serial.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt.get(), 2, node_id.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(stmt.get(), 3, reason.c_str(), -1, SQLITE_TRANSIENT);
     return sqlite3_step(stmt.get()) == SQLITE_DONE;
 }
 
-bool Database::is_cert_revoked(const std::string& serial) {
+bool Database::is_cert_revoked(const std::string& serial) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!db_ || serial.empty()) return false;
-    auto stmt = prepare(db_.get(), "SELECT 1 FROM revoked_certs WHERE serial = ? LIMIT 1;");
+    auto stmt = prepare(db_.get(), "SELECT 1 FROM revoked_certs WHERE serial = ? COLLATE NOCASE LIMIT 1;");
     if (!stmt) return false;
     sqlite3_bind_text(stmt.get(), 1, serial.c_str(), -1, SQLITE_TRANSIENT);
     return sqlite3_step(stmt.get()) == SQLITE_ROW;

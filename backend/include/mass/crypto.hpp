@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -31,12 +32,14 @@ struct SecureStringGuard {
 
 std::string sha256_hex(std::span<const uint8_t> data);
 std::string sha256_hex(const std::string& text);
+std::array<uint8_t, 32> sha256_bytes(std::span<const uint8_t> data);
 std::optional<std::string> sha256_file_hex(const std::filesystem::path& path);
 
 std::string generate_nonce_hex(std::size_t num_bytes = 32);
 std::string generate_pair_code_6digit();
 
 std::string base64_encode(std::span<const uint8_t> data);
+std::string base64url_encode(std::span<const uint8_t> data);
 std::optional<std::vector<uint8_t>> base64_decode(const std::string& encoded);
 
 std::string bytes_to_hex(std::span<const uint8_t> data);
@@ -96,6 +99,7 @@ E2eDecryptResult decrypt_e2e_envelope_p256_aes_gcm(
     const std::string& salt = "");
 
 std::string extract_peer_cert_cn(const void* ssl_ptr);
+std::string extract_peer_cert_serial_hex(const void* ssl_ptr);
 
 std::optional<std::string> cert_sha256_fingerprint_colon(const std::string& cert_pem);
 std::string extract_cert_cn_from_pem(const std::string& cert_pem);

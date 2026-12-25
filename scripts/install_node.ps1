@@ -72,8 +72,18 @@
         $crtPath = Join-Path $InstallDir 'certs\node.crt'
         $keyPath = Join-Path $InstallDir 'certs\node.key'
 
+        if ($NodeId -notmatch '^[A-Za-z0-9._-]{1,64}$') {
+            throw "Invalid NodeId '$NodeId' (allowed: A-Za-z0-9._-, max 64)."
+        }
+        if ($RelayEndpoint -and $RelayEndpoint -notmatch '^[A-Za-z0-9._:\[\]-]{1,128}$') {
+            throw "Invalid RelayEndpoint '$RelayEndpoint'."
+        }
+        if ($TransportMode -notin @('auto', 'direct', 'tunnel-only')) {
+            throw "Invalid TransportMode '$TransportMode'."
+        }
+
         Write-Host "[MAST Install] Enrolling node '$NodeId' via local keygen + PKCS#10 CSR..."
-        & $installedExe --node-id $NodeId --ca $caPath --cert $crtPath --key $keyPath --enroll $JoinUri
+        & $installedExe --node-id $NodeId --ca $caPath --cert $crtPath --key $keyPath --enroll $JoinUri --enroll-only
         if ($LASTEXITCODE -ne 0) { throw "Enrollment failed with exit code $LASTEXITCODE" }
 
         $argsList = "--node-id `"$NodeId`" --ca `"$caPath`" --cert `"$crtPath`" --key `"$keyPath`""

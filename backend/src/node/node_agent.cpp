@@ -1,11 +1,13 @@
 #include "mass/auth.hpp"
 #include "mass/crypto.hpp"
 #include "mass/master_server.hpp"
+#include "mass/node_config.hpp"
 #include "mass/pc_control.hpp"
 #include "mass/remote_desktop.hpp"
 #include "mass/rmm.hpp"
 #include "mass/shell_session.hpp"
 #include "mass/ssa.hpp"
+#include "mass/tunnel_client.hpp"
 #include "mass/tunnel_protocol.hpp"
 
 #include <algorithm>
@@ -31,36 +33,36 @@
 
 namespace mass::node {
 
+namespace {
+thread_local std::string g_tunnel_verified_cn;
+
+struct TunnelCnGuard {
+    explicit TunnelCnGuard(const std::string& cn) { g_tunnel_verified_cn = cn; }
+    ~TunnelCnGuard() { g_tunnel_verified_cn.clear(); }
+    TunnelCnGuard(const TunnelCnGuard&) = delete;
+    TunnelCnGuard& operator=(const TunnelCnGuard&) = delete;
+};
+
+std::pair<std::string, int> parse_relay_host_port(const std::string& ep, int default_port) {
+    std::string s = ep;
+    const auto scheme = s.find("://");
+    if (scheme != std::string::npos) s = s.substr(scheme + 3);
+    const auto slash = s.find('/');
+    if (slash != std::string::npos) s.resize(slash);
+    const auto colon = s.rfind(':');
+    if (colon != std::string::npos) {
+        try {
+            return {s.substr(0, colon), std::clamp(std::stoi(s.substr(colon + 1)), 1, 65535)};
+        } catch (...) {}
+    }
+    return {s, default_port};
+}
+} // namespace
+
 master::NodeTelemetrySnapshot collect_local_telemetry(
     const std::string& node_id,
     const std::string& role,
     const std::string& advertised_ip);
-
-struct NodeConfig {
-    std::string node_id = "node-01";
-    std::string role = "server";
-    std::string master_host = "127.0.0.1";
-    int master_mtls_port = 8444;
-    std::string listen_host = "0.0.0.0";
-    int listen_port = 8445;
-    std::string advertised_ip = "127.0.0.1";
-    std::string cert_path = "certs/node.crt";
-    std::string key_path = "certs/node.key";
-    std::string ca_cert_path = "certs/ca.crt";
-    int telemetry_interval_sec = 5;
-    std::vector<std::string> allowed_roots;
-    std::string log_file;
-    std::size_t log_max_bytes = 10 * 1024 * 1024;
-    bool require_cmd_sig = true;
-    std::string pinned_phone_pubkey_path;
-    std::string pinned_ide_pubkey_path;
-    std::vector<std::string> allowed_controller_cns = {"mass-master"};
-    std::vector<std::string> shell_allowlist;
-    bool allow_unsafe_shell_interpreters = false;
-    std::vector<std::string> ai_endpoints;
-    std::string transport_mode = "auto"; // auto | direct | tunnel-only
-    std::string relay_endpoint;          // optional host:port for outbound mTLS tunnel
-};
 
 int run_node_daemon(const NodeConfig& cfg) {
     if (!cfg.ai_endpoints.empty()) {
@@ -113,7 +115,7 @@ int run_node_daemon(const NodeConfig& cfg) {
     };
 
     auto require_controller_cn = [&](const httplib::Request& req, httplib::Response& res) -> bool {
-        const std::string peer_cn = crypto::extract_peer_cert_cn(req.ssl);
+        const std::string peer_cn = req.ssl ? crypto::extract_peer_cert_cn(req.ssl) : g_tunnel_verified_cn;
         if (peer_cn.empty()) {
             res.status = 403;
             res.set_content(R"({"ok":false,"error":"Missing client certificate Common Name"})", "application/json");
@@ -268,7 +270,19 @@ int run_node_daemon(const NodeConfig& cfg) {
 
     node_svr.set_keep_alive_max_count(10000);
     node_svr.set_keep_alive_timeout(30);
-    node_svr.Post("/node/exec", [&](const httplib::Request& req, httplib::Response& res) {
+
+    using RpcHandler = std::function<void(const httplib::Request&, httplib::Response&)>;
+    std::unordered_map<std::string, RpcHandler> rpc_routes;
+    auto reg_post = [&](const std::string& path, RpcHandler fn) {
+        rpc_routes["POST " + path] = fn;
+        node_svr.Post(path, std::move(fn));
+    };
+    auto reg_get = [&](const std::string& path, RpcHandler fn) {
+        rpc_routes["GET " + path] = fn;
+        node_svr.Get(path, std::move(fn));
+    };
+
+    reg_post("/node/exec", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try {
@@ -320,7 +334,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(), "application/json");
     });
 
-    node_svr.Post("/node/action", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/action", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try {
@@ -389,7 +403,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
     });
 
-    node_svr.Post("/node/sync-signers", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/sync-signers", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try {
@@ -429,7 +443,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         res.set_content(R"({"ok":true})", "application/json");
     });
 
-    node_svr.Get("/node/ai/models", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_get("/node/ai/models", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const auto models = ssa::discover_local_models();
         nlohmann::json arr = nlohmann::json::array();
@@ -455,7 +469,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(), "application/json");
     });
 
-    node_svr.Post("/node/ai/query", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/ai/query", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const auto body = nlohmann::json::parse(req.body, nullptr, false);
         if (!body.is_object()) {
@@ -518,7 +532,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), "application/json");
     });
 
-    node_svr.Get("/node/desktop/monitors", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_get("/node/desktop/monitors", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const auto mons = list_monitors();
         nlohmann::json arr = nlohmann::json::array();
@@ -537,7 +551,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         res.set_content(nlohmann::json({{"monitors", std::move(arr)}}).dump(), "application/json");
     });
 
-    node_svr.Get("/node/desktop/frame", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_get("/node/desktop/frame", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         int quality = 65;
         int monitor_index = 0;
@@ -650,7 +664,7 @@ int run_node_daemon(const NodeConfig& cfg) {
             });
     });
 
-    node_svr.Post("/node/desktop/clipboard", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/desktop/clipboard", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const auto body = nlohmann::json::parse(req.body, nullptr, false);
         if (!body.is_object()) {
@@ -717,7 +731,7 @@ int run_node_daemon(const NodeConfig& cfg) {
             });
     });
 
-    node_svr.Post("/node/desktop/input", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/desktop/input", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try {
@@ -784,12 +798,6 @@ int run_node_daemon(const NodeConfig& cfg) {
         if (f_ec || !std::filesystem::is_regular_file(f_st)) {
             res.status = 404;
             res.set_content(R"({"error":"Regular file not found"})", "application/json");
-            return;
-        }
-        constexpr std::uintmax_t kMaxReadBytes = 16ULL * 1024ULL * 1024ULL;
-        if (std::filesystem::file_size(fspath, f_ec) > kMaxReadBytes) {
-            res.status = 413;
-            res.set_content(R"({"error":"File exceeds 16 MB limit; use /node/files/stream"})", "application/json");
             return;
         }
         std::error_code ec;
@@ -870,7 +878,7 @@ int run_node_daemon(const NodeConfig& cfg) {
             });
     });
 
-    node_svr.Post("/node/files/chunk", [&, decode_path_from_req](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/files/chunk", [&, decode_path_from_req](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         const std::string path_utf8 = decode_path_from_req(req);
         if (path_utf8.empty()) {
@@ -904,6 +912,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
 
         const auto fspath = utf8_to_path(path_utf8);
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(fspath, sym_ec))) {
+            res.status = 403;
+            res.set_content(R"({"error":"Destination path cannot be a symlink"})", "application/json");
+            return;
+        }
         if (!is_path_allowed(fspath, true)) {
             res.status = 403;
             res.set_content(R"({"error":"Path is protected or outside allowed roots"})", "application/json");
@@ -975,7 +989,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(), "application/json");
     });
 
-    node_svr.Post("/node/files/finalize", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/files/finalize", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try {
@@ -994,6 +1008,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
 
         const auto fspath = utf8_to_path(path_utf8);
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(fspath, sym_ec))) {
+            res.status = 403;
+            res.set_content(R"({"error":"Destination path cannot be a symlink"})", "application/json");
+            return;
+        }
         if (!is_path_allowed(fspath, true)) {
             res.status = 403;
             res.set_content(R"({"error":"Path is protected or outside allowed roots"})", "application/json");
@@ -1057,7 +1077,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(), "application/json");
     });
 
-    node_svr.Post("/node/files/read", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/files/read", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try { body = nlohmann::json::parse(req.body); } catch (...) { res.status = 400; return; }
@@ -1095,7 +1115,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }).dump(), "application/json");
     });
 
-    node_svr.Post("/node/files/write", [&](const httplib::Request& req, httplib::Response& res) {
+    reg_post("/node/files/write", [&](const httplib::Request& req, httplib::Response& res) {
         if (!require_controller_cn(req, res)) return;
         nlohmann::json body;
         try { body = nlohmann::json::parse(req.body); } catch (...) { res.status = 400; return; }
@@ -1110,6 +1130,12 @@ int run_node_daemon(const NodeConfig& cfg) {
             return;
         }
         const auto fspath = utf8_to_path(path);
+        std::error_code sym_ec;
+        if (std::filesystem::is_symlink(std::filesystem::symlink_status(fspath, sym_ec))) {
+            res.status = 403;
+            res.set_content(R"({"error":"Destination path cannot be a symlink"})", "application/json");
+            return;
+        }
         if (!is_path_allowed(fspath, true)) {
             res.status = 403;
             res.set_content(R"({"error":"Path is protected or outside allowed roots"})", "application/json");
@@ -1131,61 +1157,97 @@ int run_node_daemon(const NodeConfig& cfg) {
     });
 
     std::atomic<bool> running{true};
+    std::unique_ptr<tunnel::TunnelClient> tunnel_client;
+    const bool want_tunnel = (cfg.transport_mode == "tunnel-only") ||
+                             !cfg.relay_endpoint.empty() ||
+                             (cfg.transport_mode == "auto" && cfg.master_tunnel_port > 0);
+    if (want_tunnel) {
+        tunnel::TunnelClientConfig tcc;
+        if (!cfg.relay_endpoint.empty()) {
+            const auto [rh, rp] = parse_relay_host_port(cfg.relay_endpoint, 6282);
+            tcc.host = rh;
+            tcc.port = rp;
+        } else {
+            tcc.host = cfg.master_host;
+            tcc.port = (cfg.master_tunnel_port > 0) ? cfg.master_tunnel_port : 6282;
+        }
+        tcc.sni_hostname = cfg.master_host;
+        tcc.ca_cert_path = cfg.ca_cert_path;
+        tcc.client_cert_path = cfg.cert_path;
+        tcc.client_key_path = cfg.key_path;
+        tcc.allowed_controller_cns = cfg.allowed_controller_cns;
+        tcc.on_rpc = [&rpc_routes](const tunnel::TunnelRpcRequest& treq) -> tunnel::TunnelRpcReply {
+            tunnel::TunnelRpcReply reply;
+            std::string path_only = treq.path;
+            std::string query_str;
+            const auto qpos = treq.path.find('?');
+            if (qpos != std::string::npos) {
+                path_only = treq.path.substr(0, qpos);
+                query_str = treq.path.substr(qpos + 1);
+            }
+            const auto it = rpc_routes.find(treq.method + " " + path_only);
+            if (it == rpc_routes.end()) {
+                reply.status = 404;
+                reply.body = R"({"error":"Unknown node RPC route"})";
+                return reply;
+            }
+            httplib::Request hreq;
+            hreq.method = treq.method;
+            hreq.path = path_only;
+            hreq.body = treq.body;
+            hreq.ssl = nullptr;
+            for (const auto& [hk, hv] : treq.headers) {
+                hreq.headers.emplace(hk, hv);
+            }
+            if (!query_str.empty()) {
+                std::size_t off = 0;
+                while (off < query_str.size()) {
+                    const auto amp = query_str.find('&', off);
+                    const std::string kv = query_str.substr(off, amp == std::string::npos ? std::string::npos : amp - off);
+                    const auto eq = kv.find('=');
+                    if (eq != std::string::npos) {
+                        hreq.params.emplace(kv.substr(0, eq), kv.substr(eq + 1));
+                    }
+                    if (amp == std::string::npos) break;
+                    off = amp + 1;
+                }
+            }
+            httplib::Response hres;
+            hres.status = 200;
+            {
+                TunnelCnGuard cn_guard(treq.controller_cn);
+                it->second(hreq, hres);
+            }
+            reply.status = hres.status;
+            reply.body = hres.body;
+            const std::string ct = hres.get_header_value("Content-Type");
+            if (!ct.empty()) reply.content_type = ct;
+            return reply;
+        };
+        tcc.on_state_change = [](bool connected, const std::string& reason) {
+            std::cout << "[MASS Node " MASS_VERSION_TAG "] Outbound mTLS tunnel "
+                      << (connected ? "CONNECTED" : "DISCONNECTED") << " (" << reason << ")\n";
+        };
+        tunnel_client = std::make_unique<tunnel::TunnelClient>(std::move(tcc));
+        tunnel_client->start();
+    }
+
     std::thread telemetry_thread([&]() {
         bool registered = false;
         int backoff_sec = 1;
         constexpr int kMaxBackoffSec = 30;
 
         while (running.load()) {
-            httplib::SSLClient master_cli(
-                cfg.master_host, cfg.master_mtls_port, cfg.cert_path, cfg.key_path);
-            master_cli.set_ca_cert_path(cfg.ca_cert_path);
-            master_cli.enable_server_certificate_verification(true);
-            master_cli.enable_server_hostname_verification(false);
-            master_cli.set_server_certificate_verifier([](SSL* ssl) -> bool {
-                if (!ssl) return false;
-                if (SSL_get_verify_result(ssl) != X509_V_OK) return false;
-                return crypto::extract_peer_cert_cn(ssl) == "mass-master";
-            });
-            master_cli.set_connection_timeout(3, 0);
-            master_cli.set_read_timeout(5, 0);
-
             const auto snap = collect_local_telemetry(cfg.node_id, cfg.role, cfg.advertised_ip);
-
-            if (!registered) {
-                nlohmann::json reg_body = {
-                    {"node_id", cfg.node_id},
-                    {"hostname", snap.hostname},
-                    {"ip", cfg.advertised_ip},
-                    {"role", cfg.role},
-                    {"mac_address", snap.mac_address},
-                    {"public_key", "mTLS-X509"},
-                    {"control_url", "https://" + cfg.advertised_ip + ":" + std::to_string(cfg.listen_port)}
-                };
-                auto reg_res = master_cli.Post("/internal/nodes/register", reg_body.dump(), "application/json");
-                if (reg_res && reg_res->status == 200) {
-                    sync_signers_from_master(reg_res->body);
-                    registered = true;
-                    backoff_sec = 1;
-                    std::cout << "[MASS Node " MASS_VERSION_TAG "] Connected & registered with Master as " << cfg.node_id << "\n";
-                } else {
-                    std::string err_detail = reg_res
-                        ? ("HTTP " + std::to_string(reg_res->status))
-                        : httplib::to_string(reg_res.error());
-                    if (reg_res && !reg_res->body.empty()) {
-                        const auto ej = nlohmann::json::parse(reg_res->body, nullptr, false);
-                        if (ej.is_object() && ej.contains("error") && ej["error"].is_string()) {
-                            err_detail += " - " + ej["error"].get<std::string>();
-                        }
-                    }
-                    std::cerr << "[MASS Node " MASS_VERSION_TAG "] Master mTLS unreachable ("
-                              << err_detail
-                              << "), retrying in " << backoff_sec << "s...\n";
-                    std::this_thread::sleep_for(std::chrono::seconds(backoff_sec));
-                    backoff_sec = std::min(backoff_sec * 2, kMaxBackoffSec);
-                    continue;
-                }
-            }
+            nlohmann::json reg_body = {
+                {"node_id", cfg.node_id},
+                {"hostname", snap.hostname},
+                {"ip", cfg.advertised_ip},
+                {"role", cfg.role},
+                {"mac_address", snap.mac_address},
+                {"public_key", "mTLS-X509"},
+                {"control_url", cfg.transport_mode == "tunnel-only" ? "" : ("https://" + cfg.advertised_ip + ":" + std::to_string(cfg.listen_port))}
+            };
 
             nlohmann::json tel = {
                 {"node_id", snap.node_id},
@@ -1221,7 +1283,6 @@ int run_node_daemon(const NodeConfig& cfg) {
                     {"inference_gpu_temp_c", snap.si_info.inference_gpu_temp_c}
                 }}
             };
-
             nlohmann::json gpus_j = nlohmann::json::array();
             for (const auto& g : snap.gpus) {
                 gpus_j.push_back({
@@ -1244,8 +1305,78 @@ int run_node_daemon(const NodeConfig& cfg) {
             tel["disks"] = std::move(disks_j);
             tel["network_ports"] = std::move(ports_j);
 
+            if (cfg.transport_mode == "tunnel-only") {
+                if (tunnel_client && tunnel_client->is_connected()) {
+                    if (!registered) {
+                        registered = tunnel_client->send_node_event("register", reg_body, true, 5000);
+                    }
+                    if (registered) {
+                        (void)tunnel_client->send_node_event("telemetry", tel, false);
+                    }
+                    backoff_sec = 1;
+                } else {
+                    registered = false;
+                }
+                std::this_thread::sleep_for(std::chrono::seconds(cfg.telemetry_interval_sec));
+                continue;
+            }
+
+            httplib::SSLClient master_cli(
+                cfg.master_host, cfg.master_mtls_port, cfg.cert_path, cfg.key_path);
+            master_cli.set_ca_cert_path(cfg.ca_cert_path);
+            master_cli.enable_server_certificate_verification(true);
+            master_cli.enable_server_hostname_verification(false);
+            master_cli.set_server_certificate_verifier([](SSL* ssl) -> bool {
+                if (!ssl) return false;
+                if (SSL_get_verify_result(ssl) != X509_V_OK) return false;
+                return crypto::extract_peer_cert_cn(ssl) == "mass-master";
+            });
+            master_cli.set_connection_timeout(3, 0);
+            master_cli.set_read_timeout(5, 0);
+
+            if (!registered) {
+                auto reg_res = master_cli.Post("/internal/nodes/register", reg_body.dump(), "application/json");
+                if (reg_res && reg_res->status == 200) {
+                    sync_signers_from_master(reg_res->body);
+                    registered = true;
+                    backoff_sec = 1;
+                    std::cout << "[MASS Node " MASS_VERSION_TAG "] Connected & registered with Master as " << cfg.node_id << "\n";
+                } else {
+                    if (tunnel_client && tunnel_client->is_connected()) {
+                        if (tunnel_client->send_node_event("register", reg_body, true, 5000)) {
+                            registered = true;
+                            (void)tunnel_client->send_node_event("telemetry", tel, false);
+                            backoff_sec = 1;
+                            std::this_thread::sleep_for(std::chrono::seconds(cfg.telemetry_interval_sec));
+                            continue;
+                        }
+                    }
+                    std::string err_detail = reg_res
+                        ? ("HTTP " + std::to_string(reg_res->status))
+                        : httplib::to_string(reg_res.error());
+                    if (reg_res && !reg_res->body.empty()) {
+                        const auto ej = nlohmann::json::parse(reg_res->body, nullptr, false);
+                        if (ej.is_object() && ej.contains("error") && ej["error"].is_string()) {
+                            err_detail += " - " + ej["error"].get<std::string>();
+                        }
+                    }
+                    std::cerr << "[MASS Node " MASS_VERSION_TAG "] Master mTLS unreachable ("
+                              << err_detail
+                              << "), retrying in " << backoff_sec << "s...\n";
+                    std::this_thread::sleep_for(std::chrono::seconds(backoff_sec));
+                    backoff_sec = std::min(backoff_sec * 2, kMaxBackoffSec);
+                    continue;
+                }
+            }
+
             auto tel_res = master_cli.Post("/internal/nodes/telemetry", tel.dump(), "application/json");
             if (!tel_res || tel_res->status != 200) {
+                if (tunnel_client && tunnel_client->is_connected()) {
+                    (void)tunnel_client->send_node_event("telemetry", tel, false);
+                    backoff_sec = 1;
+                    std::this_thread::sleep_for(std::chrono::seconds(cfg.telemetry_interval_sec));
+                    continue;
+                }
                 std::cerr << "[MASS Node " MASS_VERSION_TAG "] Telemetry push failed ("
                           << (tel_res ? ("HTTP " + std::to_string(tel_res->status)) : httplib::to_string(tel_res.error()))
                           << "); triggering auto-reconnect (backoff " << backoff_sec << "s)...\n";
@@ -1262,11 +1393,12 @@ int run_node_daemon(const NodeConfig& cfg) {
     });
 
     if (cfg.transport_mode == "tunnel-only") {
-        std::cout << "[MASS Node " MASS_VERSION_TAG "] Running in tunnel-only mode (:8445 listener disabled; outbound mTLS tunnel to "
-                  << (cfg.relay_endpoint.empty() ? (cfg.master_host + ":8446") : cfg.relay_endpoint) << ")\n";
+        std::cout << "[MASS Node " MASS_VERSION_TAG "] Running in tunnel-only mode (direct listener disabled; outbound mTLS tunnel active to "
+                  << (cfg.relay_endpoint.empty() ? (cfg.master_host + ":" + std::to_string(cfg.master_tunnel_port > 0 ? cfg.master_tunnel_port : 6282)) : cfg.relay_endpoint) << ")\n";
         while (running.load()) {
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
+        if (tunnel_client) tunnel_client->stop();
         if (telemetry_thread.joinable()) telemetry_thread.join();
         return 0;
     }
@@ -1275,6 +1407,7 @@ int run_node_daemon(const NodeConfig& cfg) {
               << cfg.listen_host << ":" << cfg.listen_port << "\n";
     const bool ok = node_svr.listen(cfg.listen_host, cfg.listen_port);
     running = false;
+    if (tunnel_client) tunnel_client->stop();
     if (telemetry_thread.joinable()) telemetry_thread.join();
     return ok ? 0 : 1;
 }
@@ -1303,7 +1436,7 @@ bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
     const std::string path_part = rest.substr(slash1 + 1);
 
     std::string host = hostport;
-    int port = 6277;
+    int port = 6278;
     const std::size_t colon = hostport.rfind(':');
     if (colon != std::string::npos && colon > 0 && colon + 1 < hostport.size()) {
         host = hostport.substr(0, colon);

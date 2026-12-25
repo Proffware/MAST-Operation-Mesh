@@ -93,20 +93,33 @@ fi
 install -m 755 "${NODE_BIN}" "${INSTALL_DIR}/mass_node"
 
 echo "[MAST Install] Enrolling node '${NODE_ID}' via local keygen + PKCS#10 CSR..."
+if ! printf '%s' "${NODE_ID}" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'; then
+  echo "ERROR: Invalid node id '${NODE_ID}' (allowed: A-Za-z0-9._-, max 64)." >&2
+  exit 1
+fi
+if [ -n "${RELAY_ENDPOINT}" ] && ! printf '%s' "${RELAY_ENDPOINT}" | grep -Eq '^[A-Za-z0-9._:\[\]-]{1,128}$'; then
+  echo "ERROR: Invalid relay endpoint '${RELAY_ENDPOINT}'." >&2
+  exit 1
+fi
 "${INSTALL_DIR}/mass_node" \
   --node-id "${NODE_ID}" \
   --ca "${INSTALL_DIR}/certs/ca.crt" \
   --cert "${INSTALL_DIR}/certs/node.crt" \
   --key "${INSTALL_DIR}/certs/node.key" \
-  --enroll "${JOIN_URI}"
+  --enroll "${JOIN_URI}" \
+  --enroll-only
 
 if command -v systemctl >/dev/null 2>&1; then
   EXTRA_ARGS=""
+  case "${TRANSPORT_MODE}" in
+    auto|direct|tunnel-only) ;;
+    *) echo "ERROR: Invalid transport mode '${TRANSPORT_MODE}'." >&2; exit 1 ;;
+  esac
   if [ "${TRANSPORT_MODE}" != "auto" ]; then
     EXTRA_ARGS="${EXTRA_ARGS} --transport-mode ${TRANSPORT_MODE}"
   fi
   if [ -n "${RELAY_ENDPOINT}" ]; then
-    EXTRA_ARGS="${EXTRA_ARGS} --relay ${RELAY_ENDPOINT}"
+    EXTRA_ARGS="${EXTRA_ARGS} --relay \"${RELAY_ENDPOINT}\""
   fi
   cat > /etc/systemd/system/mast-node.service <<EOF
 [Unit]
@@ -117,7 +130,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=${INSTALL_DIR}
-ExecStart=${INSTALL_DIR}/mass_node --node-id ${NODE_ID} --ca ${INSTALL_DIR}/certs/ca.crt --cert ${INSTALL_DIR}/certs/node.crt --key ${INSTALL_DIR}/certs/node.key${EXTRA_ARGS}
+ExecStart=${INSTALL_DIR}/mass_node --node-id "${NODE_ID}" --ca "${INSTALL_DIR}/certs/ca.crt" --cert "${INSTALL_DIR}/certs/node.crt" --key "${INSTALL_DIR}/certs/node.key"${EXTRA_ARGS}
 Restart=always
 RestartSec=5
 

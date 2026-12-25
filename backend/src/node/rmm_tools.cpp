@@ -1341,12 +1341,20 @@ ActionResult handle_backup_run(const nlohmann::json& params) {
     for (const auto& raw : src_paths) {
         std::error_code ec;
         const fs::path fp(raw);
-        if (!fs::exists(fp, ec)) continue;
-        existing_paths.push_back(fs::weakly_canonical(fp, ec).string());
-        if (fs::is_regular_file(fp, ec)) {
+        if (!is_path_allowed(fp, false)) {
+            return make_rmm_res("backup.run", false, 13, "Backup source path is protected or outside allowed roots", "", raw);
+        }
+        const auto st = fs::symlink_status(fp, ec);
+        if (ec || fs::is_symlink(st) || !fs::exists(st)) continue;
+        const fs::path canon = fs::weakly_canonical(fp, ec);
+        if (ec || !is_path_allowed(canon, false)) {
+            return make_rmm_res("backup.run", false, 13, "Backup source path resolves outside allowed roots", "", raw);
+        }
+        existing_paths.push_back(canon.string());
+        if (fs::is_regular_file(canon, ec)) {
             ++file_count;
-        } else if (fs::is_directory(fp, ec)) {
-            for (const auto& entry : fs::recursive_directory_iterator(fp, fs::directory_options::skip_permission_denied, ec)) {
+        } else if (fs::is_directory(canon, ec)) {
+            for (const auto& entry : fs::recursive_directory_iterator(canon, fs::directory_options::skip_permission_denied, ec)) {
                 if (entry.is_regular_file(ec)) ++file_count;
                 if (file_count >= 50000) break;
             }
@@ -1364,13 +1372,28 @@ ActionResult handle_backup_run(const nlohmann::json& params) {
     if (params.contains("dest_dir") && params["dest_dir"].is_string() && !params["dest_dir"].get<std::string>().empty()) {
         out_dir = fs::path(params["dest_dir"].get<std::string>());
     }
+    const auto out_st = fs::symlink_status(out_dir, ec);
+    if (!ec && fs::is_symlink(out_st)) {
+        return make_rmm_res("backup.run", false, 13, "Backup destination directory cannot be a symlink", "", out_dir.string());
+    }
+    if (!is_path_allowed(out_dir, true)) {
+        return make_rmm_res("backup.run", false, 13, "Backup destination directory is protected or outside allowed roots", "", out_dir.string());
+    }
+    ec.clear();
     fs::create_directories(out_dir, ec);
     if (ec) {
         return make_rmm_res("backup.run", false, 1, "Failed to create backup directory", "", ec.message());
     }
+    const fs::path canon_out_dir = fs::weakly_canonical(out_dir, ec);
+    if (ec || !is_path_allowed(canon_out_dir, true)) {
+        return make_rmm_res("backup.run", false, 13, "Backup destination resolves outside allowed roots", "", out_dir.string());
+    }
 
 #ifdef _WIN32
-    const fs::path archive_path = out_dir / (snap_id + ".zip");
+    const fs::path archive_path = canon_out_dir / (snap_id + ".zip");
+    if (!is_path_allowed(archive_path, true)) {
+        return make_rmm_res("backup.run", false, 13, "Archive path is protected", "", archive_path.string());
+    }
     std::ostringstream ps;
     ps << "$ErrorActionPreference='Stop'; $paths = @(";
     for (std::size_t i = 0; i < existing_paths.size(); ++i) {
@@ -1385,14 +1408,15 @@ ActionResult handle_backup_run(const nlohmann::json& params) {
                             sh.error.empty() ? sh.stderr_text : sh.error);
     }
 #else
-    const fs::path archive_path = out_dir / (snap_id + ".tar.gz");
-    std::ostringstream cmd;
-    cmd << "tar -czf '" << archive_path.string() << "'";
-    for (const auto& ep : existing_paths) {
-        if (ep.find('\'') != std::string::npos) continue;
-        cmd << " '" << ep << "'";
+    const fs::path archive_path = canon_out_dir / (snap_id + ".tar.gz");
+    if (!is_path_allowed(archive_path, true)) {
+        return make_rmm_res("backup.run", false, 13, "Archive path is protected", "", archive_path.string());
     }
-    const auto sh = execute_timed_shell(cmd.str(), "", 240);
+    std::vector<std::string> argv = {"tar", "-czf", archive_path.string(), "--"};
+    for (const auto& ep : existing_paths) {
+        argv.push_back(ep);
+    }
+    const auto sh = run_direct_argv(argv, 240);
     if (!sh.ok || !fs::is_regular_file(archive_path, ec)) {
         return make_rmm_res("backup.run", false, sh.exit_code != 0 ? sh.exit_code : 1,
                             "Backup archive creation failed", sh.stdout_text,
@@ -1401,14 +1425,7 @@ ActionResult handle_backup_run(const nlohmann::json& params) {
 #endif
 
     const std::uint64_t bytes = fs::file_size(archive_path, ec);
-    std::string sha256;
-    {
-        std::ifstream ifs(archive_path, std::ios::binary);
-        if (ifs) {
-            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            sha256 = crypto::sha256_hex(content);
-        }
-    }
+    const std::string sha256 = crypto::sha256_file_hex(archive_path).value_or("");
     const nlohmann::json data = {
         {"snapshot_id", snap_id},
         {"archive_path", archive_path.string()},

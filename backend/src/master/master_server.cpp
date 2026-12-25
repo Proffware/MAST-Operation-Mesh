@@ -56,7 +56,7 @@ void send_json(httplib::Response& res, int status, const nlohmann::json& body) {
     res.set_content(body.dump(), "application/json");
 }
 
-std::pair<std::string, int> parse_host_port(const std::string& url, int default_port = 8445) {
+std::pair<std::string, int> parse_host_port(const std::string& url, int default_port = 6281) {
     std::string s = url;
     const auto scheme_pos = s.find("://");
     if (scheme_pos != std::string::npos) {
@@ -75,11 +75,13 @@ std::pair<std::string, int> parse_host_port(const std::string& url, int default_
     return {s, default_port};
 }
 
+std::atomic<const storage::Database*> g_active_master_db{nullptr};
+
 std::unique_ptr<httplib::SSLClient> make_node_mtls_client(
     const std::string& control_url,
     const MasterConfig& cfg,
     const std::string& expected_node_cn = "") {
-    const auto [host, port] = parse_host_port(control_url, 8445);
+    const auto [host, port] = parse_host_port(control_url, 6281);
     auto cli = std::make_unique<httplib::SSLClient>(
         host, port, cfg.server_cert_path, cfg.server_key_path);
     cli->set_ca_cert_path(cfg.ca_cert_path);
@@ -95,6 +97,12 @@ std::unique_ptr<httplib::SSLClient> make_node_mtls_client(
         if (X509_cmp_current_time(X509_get0_notBefore(cert.get())) > 0 ||
             X509_cmp_current_time(X509_get0_notAfter(cert.get())) < 0) {
             return false;
+        }
+        const std::string serial = crypto::extract_peer_cert_serial_hex(ssl);
+        if (const auto* active_db = g_active_master_db.load(); active_db && !serial.empty()) {
+            if (active_db->is_cert_revoked(serial)) {
+                return false;
+            }
         }
         if (enforce_cn && !expected_node_cn.empty()) {
             const std::string peer_cn = crypto::extract_peer_cert_cn(ssl);
@@ -205,7 +213,88 @@ MasterServer::~MasterServer() {
 }
 
 int MasterServer::run() {
+    g_active_master_db.store(&db_);
+    struct ActiveDbGuard {
+        ~ActiveDbGuard() { g_active_master_db.store(nullptr); }
+    } active_db_guard;
     db_.mark_stale_nodes_offline(20);
+
+    TunnelManagerConfig early_tcfg;
+    early_tcfg.listen_host = config_.bind_host;
+    early_tcfg.listen_port = config_.tunnel_port;
+    early_tcfg.ca_cert_path = config_.ca_cert_path;
+    early_tcfg.server_cert_path = config_.server_cert_path;
+    early_tcfg.server_key_path = config_.server_key_path;
+    early_tcfg.trusted_relay_ips = config_.trusted_relay_ips;
+    early_tcfg.is_cert_revoked = [this](const std::string& serial) { return db_.is_cert_revoked(serial); };
+    early_tcfg.on_audit_event = [this](const std::string& nid, const std::string& ev, const std::string& detail) {
+        const std::string sev = (ev == "tunnel.conflict_rejected" || ev == "tunnel.close_revoked") ? "critical" : "info";
+        rmm_store_.append_immutable_audit("tunnel_mgr", "system", ev, nid, "", sev == "critical" ? "blocked" : "ok", detail);
+        if (ev == "tunnel.conflict_rejected") {
+            rmm_store_.open_or_update_alert(
+                "node_tunnel_ip_conflict", "critical", nid, 1,
+                "Tunnel IP Conflict Rejected on " + nid, detail);
+        }
+    };
+    early_tcfg.on_node_event = [this](const std::string& peer_cn, const std::string& ev, const nlohmann::json& payload, const std::string& peer_ip) -> nlohmann::json {
+        if (ev == "register") {
+            storage::NodeRecord node{
+                peer_cn,
+                payload.value("hostname", peer_cn),
+                peer_ip.empty() ? payload.value("ip", "0.0.0.0") : peer_ip,
+                payload.value("role", "server"),
+                "online",
+                payload.value("public_key", "mTLS-X509"),
+                "",
+                payload.value("mac_address", "")
+            };
+            (void)db_.register_or_update_node(node);
+            {
+                std::lock_guard<std::mutex> lock(telemetry_mutex_);
+                node_last_heartbeat_[peer_cn] = std::chrono::steady_clock::now();
+            }
+            db_.append_audit_log(peer_cn, "node_register_tunnel", "master", "ok");
+            return {{"status", "registered"}, {"transport", "tunnel"}};
+        }
+        if (ev == "telemetry") {
+            NodeTelemetrySnapshot snap;
+            snap.node_id = peer_cn;
+            snap.hostname = payload.value("hostname", peer_cn);
+            snap.ip = peer_ip.empty() ? payload.value("ip", "0.0.0.0") : peer_ip;
+            snap.role = payload.value("role", "server");
+            snap.mac_address = payload.value("mac_address", "");
+            snap.cpu_percent = payload.value("cpu_percent", 0.0);
+            snap.cpu_temp_c = payload.value("cpu_temp_c", 0.0);
+            snap.gpu_percent = payload.value("gpu_percent", 0.0);
+            snap.gpu_temp_c = payload.value("gpu_temp_c", 0.0);
+            snap.gpu_vram_used_gb = payload.value("gpu_vram_used_gb", 0.0);
+            snap.gpu_vram_total_gb = payload.value("gpu_vram_total_gb", 0.0);
+            snap.gpu_name = payload.value("gpu_name", "N/A");
+            snap.ram_used_gb = payload.value("ram_used_gb", 0.0);
+            snap.ram_total_gb = payload.value("ram_total_gb", 0.0);
+            snap.disk_used_gb = payload.value("disk_used_gb", 0.0);
+            snap.disk_total_gb = payload.value("disk_total_gb", 0.0);
+            snap.uptime = payload.value("uptime", uint64_t{0});
+            snap.os_info = payload.value("os_info", "");
+            snap.platform = payload.value("platform", "");
+            snap.username = payload.value("username", "");
+            snap.home_dir = payload.value("home_dir", "");
+            snap.desktop_dir = payload.value("desktop_dir", "");
+            snap.last_sync = payload.value("last_sync", "");
+            storage::NodeRecord nr{snap.node_id, snap.hostname, snap.ip, snap.role, "online", "mTLS-X509", "", snap.mac_address};
+            (void)db_.register_or_update_node(nr);
+            {
+                std::lock_guard<std::mutex> lock(telemetry_mutex_);
+                live_telemetry_[snap.node_id] = std::move(snap);
+                node_last_heartbeat_[peer_cn] = std::chrono::steady_clock::now();
+            }
+            return {{"status", "ok"}, {"transport", "tunnel"}};
+        }
+        return {{"status", "ignored"}};
+    };
+    TunnelManager tunnel_mgr(std::move(early_tcfg));
+    std::function<void(const std::string&)> revoke_webui_user_sessions;
+    std::mutex admin_mfa_mu;
 
     httplib::SSLServer portal_svr(
         config_.server_cert_path.c_str(),
@@ -262,6 +351,15 @@ int MasterServer::run() {
     }
     configure_tls13_only(node_svr);
     node_svr.set_payload_max_length(config_.max_payload_bytes);
+    node_svr.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) -> httplib::Server::HandlerResponse {
+        const std::string serial = crypto::extract_peer_cert_serial_hex(req.ssl);
+        if (!serial.empty() && db_.is_cert_revoked(serial)) {
+            db_.append_audit_log("mtls_revoked:" + serial, req.path, "master", "rejected_revoked_cert");
+            send_json(res, 403, {{"error", "Client certificate has been revoked"}});
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        return httplib::Server::HandlerResponse::Unhandled;
+    });
     if (SSL_CTX* nctx = node_svr.ssl_context()) {
         SSL_CTX_set_verify(nctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
     }
@@ -437,6 +535,7 @@ int MasterServer::run() {
     constexpr auto kNodeOfflineTimeout = std::chrono::seconds{20};
 
     auto is_node_online_locked = [&](const std::string& nid) -> bool {
+        if (tunnel_mgr.is_node_connected(nid)) return true;
         auto it = node_last_heartbeat_.find(nid);
         if (it == node_last_heartbeat_.end()) return false;
         return (std::chrono::steady_clock::now() - it->second) <= kNodeOfflineTimeout;
@@ -454,6 +553,10 @@ int MasterServer::run() {
         auto try_resolve = [&](const std::string& cand)
             -> std::optional<std::pair<std::string, std::string>> {
             if (cand.empty()) return std::nullopt;
+            if (tunnel_mgr.is_node_connected(cand)) {
+                auto uit = node_control_urls_.find(cand);
+                return std::make_pair(cand, uit != node_control_urls_.end() ? uit->second : ("tunnel://" + cand));
+            }
             if (auto it = node_control_urls_.find(cand);
                 it != node_control_urls_.end() && is_node_online_locked(cand)) {
                 return std::make_pair(cand, it->second);
@@ -467,6 +570,10 @@ int MasterServer::run() {
             for (const auto& [nid, snap] : live_telemetry_) {
                 if (!snap.hostname.empty() && lower_str(snap.hostname) == cand_low &&
                     is_node_online_locked(nid)) {
+                    if (tunnel_mgr.is_node_connected(nid)) {
+                        auto uit = node_control_urls_.find(nid);
+                        return std::make_pair(nid, uit != node_control_urls_.end() ? uit->second : ("tunnel://" + nid));
+                    }
                     if (auto uit = node_control_urls_.find(nid); uit != node_control_urls_.end()) {
                         return std::make_pair(nid, uit->second);
                     }
@@ -1083,7 +1190,7 @@ int MasterServer::run() {
             send_portal_json(res, 404, {{"error", "Target node is not connected"}}, ctx);
             return;
         }
-        auto node_cli = make_node_mtls_client(*control_url, config_);
+        auto node_cli = make_node_mtls_client(*control_url, config_, node_id);
         node_cli->set_read_timeout(10, 0);
         auto node_res = node_cli->Get("/node/desktop/monitors");
         if (!node_res) {
@@ -1112,7 +1219,7 @@ int MasterServer::run() {
             return;
         }
 
-        auto node_cli = make_node_mtls_client(*control_url, config_);
+        auto node_cli = make_node_mtls_client(*control_url, config_, node_id);
         node_cli->set_read_timeout(10, 0);
 
         const std::string path = "/node/desktop/frame?quality=" + quality + "&format=" + format + "&monitor=" + monitor;
@@ -1130,7 +1237,9 @@ int MasterServer::run() {
     auto proxy_node_desktop_stream = [&](httplib::Response& res,
                                          const std::string& target_url,
                                          const std::string& node_path,
-                                         const std::string& content_type) {
+                                         const std::string& content_type,
+                                         const std::string& expected_node_cn = "",
+                                         std::shared_ptr<void> lifetime_guard = nullptr) {
         struct StreamRelay {
             std::mutex mu;
             std::condition_variable cv;
@@ -1143,8 +1252,8 @@ int MasterServer::run() {
         auto relay = std::make_shared<StreamRelay>();
         auto cfg_copy = config_;
 
-        std::thread([relay, target_url, node_path, cfg_copy]() {
-            auto node_cli = make_node_mtls_client(target_url, cfg_copy);
+        std::thread([relay, target_url, node_path, cfg_copy, expected_node_cn]() {
+            auto node_cli = make_node_mtls_client(target_url, cfg_copy, expected_node_cn);
             node_cli->set_connection_timeout(5, 0);
             node_cli->set_read_timeout(30, 0);
 
@@ -1241,7 +1350,8 @@ int MasterServer::run() {
                     }
                 }
             },
-            [relay](bool) {
+            [relay, lifetime_guard](bool) {
+                (void)lifetime_guard;
                 std::lock_guard<std::mutex> qlk(relay->mu);
                 relay->client_aborted = true;
                 relay->cv.notify_all();
@@ -1269,7 +1379,7 @@ int MasterServer::run() {
 
         const std::string node_path =
             "/node/desktop/h264?fps=" + fps + "&bitrate=" + bitrate + "&scale=" + scale + "&monitor=" + monitor;
-        proxy_node_desktop_stream(res, *control_url, node_path, "application/octet-stream");
+        proxy_node_desktop_stream(res, *control_url, node_path, "application/octet-stream", node_id);
     });
 
     portal_svr.Get("/v1/desktop/stream", [&](const httplib::Request& req, httplib::Response& res) {
@@ -1295,7 +1405,7 @@ int MasterServer::run() {
         const std::string node_path =
             "/node/desktop/stream?fps=" + fps + "&quality=" + quality + "&scale=" + scale + "&monitor=" + monitor;
         proxy_node_desktop_stream(
-            res, *control_url, node_path, "multipart/x-mixed-replace; boundary=massframe");
+            res, *control_url, node_path, "multipart/x-mixed-replace; boundary=massframe", node_id);
     });
 
     portal_svr.Post("/v1/desktop/input", [&](const httplib::Request& req, httplib::Response& res) {
@@ -1323,17 +1433,17 @@ int MasterServer::run() {
         }
 
         static std::mutex input_cli_mu;
-        static std::unordered_map<std::string, decltype(make_node_mtls_client(*control_url, config_))> input_clients;
+        static std::unordered_map<std::string, decltype(make_node_mtls_client(*control_url, config_, target_node_id))> input_clients;
         std::lock_guard<std::mutex> cli_lock(input_cli_mu);
         auto& node_cli = input_clients[*control_url];
         if (!node_cli) {
-            node_cli = make_node_mtls_client(*control_url, config_);
+            node_cli = make_node_mtls_client(*control_url, config_, target_node_id);
             node_cli->set_keep_alive(true);
             node_cli->set_read_timeout(5, 0);
         }
         auto node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
         if (!node_res) {
-            node_cli = make_node_mtls_client(*control_url, config_);
+            node_cli = make_node_mtls_client(*control_url, config_, target_node_id);
             node_cli->set_keep_alive(true);
             node_cli->set_read_timeout(5, 0);
             node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
@@ -1548,6 +1658,8 @@ int MasterServer::run() {
             get_settings_fn_ = std::move(get_fn);
             patch_settings_fn_ = std::move(patch_fn);
         }
+
+        void set_tunnel_manager(TunnelManager* tm) { tunnel_mgr_ = tm; }
 
         GatedActionOutcome authorize_or_queue(const GatedActionRequest& req) {
             GatedActionOutcome out;
@@ -1953,14 +2065,10 @@ int MasterServer::run() {
             rec.target_node_id = resolved->first;
             const std::string& control_url = resolved->second;
 
-            auto node_cli = make_node_mtls_client(control_url, cfg_, rec.target_node_id);
-            node_cli->set_connection_timeout(5, 0);
             const int read_to = (prop.action == "patch.install" ||
                                  prop.action == "software.install" ||
                                  prop.action == "software.upgrade" ||
                                  prop.action == "software.uninstall") ? 620 : 310;
-            node_cli->set_read_timeout(read_to, 0);
-            node_cli->set_write_timeout(60, 0);
 
             nlohmann::json req_payload = {
                 {"action", prop.action},
@@ -1970,15 +2078,49 @@ int MasterServer::run() {
             if (eff_hdrs.empty() && webui_signer_) {
                 eff_hdrs = signer_fn_(rec.target_node_id, prop.action, rec.params);
             }
-            auto node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
-            if (node_res && node_res->status == 401 && origin_hdrs.empty() && webui_signer_ &&
-                (node_res->body.find("No trusted signer public key") != std::string::npos ||
-                 node_res->body.find("X-MASS-Cmd-Signature verification failed") != std::string::npos)) {
-                sync_signer_fn_(control_url, rec.target_node_id);
-                eff_hdrs = signer_fn_(rec.target_node_id, prop.action, rec.params);
-                node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
+
+            bool got_resp = false;
+            int resp_status = 0;
+            std::string resp_body;
+            if (tunnel_mgr_ && (control_url.rfind("tunnel://", 0) == 0 || tunnel_mgr_->is_node_connected(rec.target_node_id))) {
+                std::map<std::string, std::string> thdrs;
+                for (const auto& [hk, hv] : eff_hdrs) thdrs[hk] = hv;
+                auto tr = tunnel_mgr_->send_rpc(rec.target_node_id, "POST", "/node/action", req_payload.dump(), std::min(read_to * 1000, 60000), thdrs);
+                if (tr.status == 401 && origin_hdrs.empty() && webui_signer_ &&
+                    (tr.body.find("No trusted signer public key") != std::string::npos ||
+                     tr.body.find("X-MASS-Cmd-Signature verification failed") != std::string::npos)) {
+                    sync_signer_fn_(control_url, rec.target_node_id);
+                    eff_hdrs = signer_fn_(rec.target_node_id, prop.action, rec.params);
+                    thdrs.clear();
+                    for (const auto& [hk, hv] : eff_hdrs) thdrs[hk] = hv;
+                    tr = tunnel_mgr_->send_rpc(rec.target_node_id, "POST", "/node/action", req_payload.dump(), std::min(read_to * 1000, 60000), thdrs);
+                }
+                if (tr.status > 0) {
+                    got_resp = true;
+                    resp_status = tr.status;
+                    resp_body = std::move(tr.body);
+                }
             }
-            if (!node_res) {
+            if (!got_resp && control_url.rfind("tunnel://", 0) != 0) {
+                auto node_cli = make_node_mtls_client(control_url, cfg_, rec.target_node_id);
+                node_cli->set_connection_timeout(5, 0);
+                node_cli->set_read_timeout(read_to, 0);
+                node_cli->set_write_timeout(60, 0);
+                auto node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
+                if (node_res && node_res->status == 401 && origin_hdrs.empty() && webui_signer_ &&
+                    (node_res->body.find("No trusted signer public key") != std::string::npos ||
+                     node_res->body.find("X-MASS-Cmd-Signature verification failed") != std::string::npos)) {
+                    sync_signer_fn_(control_url, rec.target_node_id);
+                    eff_hdrs = signer_fn_(rec.target_node_id, prop.action, rec.params);
+                    node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
+                }
+                if (node_res) {
+                    got_resp = true;
+                    resp_status = node_res->status;
+                    resp_body = std::move(node_res->body);
+                }
+            }
+            if (!got_resp) {
                 rec.ok = false;
                 rec.exit_code = -1;
                 rec.summary = "Failed to reach target mass_node over mTLS";
@@ -1987,19 +2129,19 @@ int MasterServer::run() {
                 return rec;
             }
 
-            const auto nj = nlohmann::json::parse(node_res->body, nullptr, false);
+            const auto nj = nlohmann::json::parse(resp_body, nullptr, false);
             if (nj.is_object()) {
-                rec.ok = nj.value("ok", node_res->status == 200);
+                rec.ok = nj.value("ok", resp_status == 200);
                 rec.exit_code = nj.value("exit_code", rec.ok ? 0 : 1);
                 rec.summary = nj.value("summary", "");
                 rec.output = nj.value("output", "");
                 rec.error = nj.value("error", "");
             } else {
-                rec.ok = (node_res->status == 200);
+                rec.ok = (resp_status == 200);
                 rec.exit_code = rec.ok ? 0 : 1;
-                rec.summary = rec.ok ? ("Executed " + prop.action) : ("Node HTTP " + std::to_string(node_res->status));
-                rec.output = node_res->body;
-                if (!rec.ok) rec.error = node_res->body;
+                rec.summary = rec.ok ? ("Executed " + prop.action) : ("Node HTTP " + std::to_string(resp_status));
+                rec.output = resp_body;
+                if (!rec.ok) rec.error = resp_body;
             }
 
             const std::string detail = (prop.action == "shell.exec")
@@ -2021,6 +2163,7 @@ int MasterServer::run() {
         SyncSignerFn sync_signer_fn_;
         std::function<nlohmann::json()> get_settings_fn_;
         std::function<std::pair<int, nlohmann::json>(const nlohmann::json&)> patch_settings_fn_;
+        TunnelManager* tunnel_mgr_ = nullptr;
     };
 
     MasterActionGate action_gate(
@@ -2033,6 +2176,7 @@ int MasterServer::run() {
         [&](const std::string& url, const std::string& nid) {
             sync_webui_signer_to_node(url, nid);
         });
+    action_gate.set_tunnel_manager(&tunnel_mgr);
 
     struct ValidatedSsaReq {
         bool ok = false;
@@ -2228,7 +2372,7 @@ int MasterServer::run() {
         if (v.attach_screenshot || ssa::is_visual_screen_query(v.query)) {
             if (on_status) on_status("capturing_screen");
             if (auto ep = resolve_node_endpoint(default_node_id)) {
-                auto node_cli = make_node_mtls_client(*ep, config_);
+                auto node_cli = make_node_mtls_client(*ep, config_, default_node_id);
                 node_cli->set_connection_timeout(3, 0);
                 node_cli->set_read_timeout(8, 0);
                 if (auto fr = node_cli->Get("/node/desktop/frame?quality=60&format=json");
@@ -3243,7 +3387,7 @@ int MasterServer::run() {
             send_portal_json(res, 404, {{"error", "Target node is not connected"}}, ctx);
             return;
         }
-        auto node_cli = make_node_mtls_client(*ep, config_);
+        auto node_cli = make_node_mtls_client(*ep, config_, node_id);
         node_cli->set_read_timeout(30, 0);
 
         nlohmann::json roots = nlohmann::json::array();
@@ -3380,7 +3524,7 @@ int MasterServer::run() {
             send_portal_json(res, 404, {{"error", "Target node is not connected"}}, ctx);
             return;
         }
-        auto node_cli = make_node_mtls_client(*ep, config_);
+        auto node_cli = make_node_mtls_client(*ep, config_, node_id);
         node_cli->set_read_timeout(15, 0);
         auto st_res = node_cli->Post(
             "/node/action",
@@ -3509,7 +3653,7 @@ int MasterServer::run() {
             return;
         }
 
-        auto stat_cli = make_node_mtls_client(*ep, config_);
+        auto stat_cli = make_node_mtls_client(*ep, config_, node_id);
         stat_cli->set_read_timeout(15, 0);
         auto st_res = stat_cli->Post(
             "/node/action",
@@ -3574,8 +3718,8 @@ int MasterServer::run() {
         auto relay = std::make_shared<DlRelay>();
         auto cfg_copy = config_;
 
-        std::thread([relay, target_url, node_stream_path, path_b64, remaining, cfg_copy]() {
-            auto ncli = make_node_mtls_client(target_url, cfg_copy);
+        std::thread([relay, target_url, node_stream_path, path_b64, remaining, cfg_copy, node_id]() {
+            auto ncli = make_node_mtls_client(target_url, cfg_copy, node_id);
             ncli->set_connection_timeout(5, 0);
             ncli->set_read_timeout(300, 0);
 
@@ -3709,7 +3853,7 @@ int MasterServer::run() {
             return;
         }
 
-        auto node_cli = make_node_mtls_client(*ep, config_);
+        auto node_cli = make_node_mtls_client(*ep, config_, node_id);
         node_cli->set_read_timeout(120, 0);
         node_cli->set_write_timeout(120, 0);
 
@@ -4003,7 +4147,7 @@ int MasterServer::run() {
             {"action", (op == "set") ? "clipboard.set" : "clipboard.get"},
             {"params", (op == "set") ? nlohmann::json{{"text", body.value("text", "")}} : nlohmann::json::object()}
         };
-        auto node_cli = make_node_mtls_client(*ep, config_);
+        auto node_cli = make_node_mtls_client(*ep, config_, node_id);
         node_cli->set_read_timeout(10, 0);
         auto node_res = node_cli->Post("/node/action", act_req.dump(), "application/json");
         if (!node_res) {
@@ -4189,10 +4333,10 @@ int MasterServer::run() {
             "",
             body.value("mac_address", "")
         };
-        int ctrl_port = 8445;
+        int ctrl_port = 6281;
         const std::string raw_ctrl = body.value("control_url", "");
         if (!raw_ctrl.empty()) {
-            const int parsed_p = parse_host_port(raw_ctrl, 8445).second;
+            const int parsed_p = parse_host_port(raw_ctrl, 6281).second;
             if (parsed_p >= 1024 && parsed_p <= 65535) ctrl_port = parsed_p;
         }
         std::string control_url = "https://" + reported_ip + ":" + std::to_string(ctrl_port);
@@ -4486,13 +4630,6 @@ int MasterServer::run() {
                 snap.ip = req.remote_addr;
             }
         }
-        if (!snap.node_id.empty() && !snap.hostname.empty()) {
-            if (auto existing = db_.get_node(snap.node_id)) {
-                if (!existing->hostname.empty() && existing->hostname != snap.hostname) {
-                    snap.node_id = snap.node_id + "-" + snap.hostname;
-                }
-            }
-        }
         snap.role              = body.value("role", "server");
         snap.cpu_percent       = body.value("cpu_percent", 0.0);
         snap.cpu_temp_c        = body.value("cpu_temp_c", 0.0);
@@ -4561,7 +4698,7 @@ int MasterServer::run() {
 
         {
             std::lock_guard<std::mutex> lock(telemetry_mutex_);
-            if (node_control_urls_.find(snap.node_id) == node_control_urls_.end()) { const std::string ip = (!snap.ip.empty() && snap.ip != "-") ? snap.ip : req.remote_addr; if (!ip.empty()) node_control_urls_[snap.node_id] = "https://" + ip + ":8445"; }
+            if (node_control_urls_.find(snap.node_id) == node_control_urls_.end()) { const std::string ip = (!snap.ip.empty() && snap.ip != "-") ? snap.ip : req.remote_addr; if (!ip.empty()) node_control_urls_[snap.node_id] = "https://" + ip + ":6281"; }
             node_last_heartbeat_[snap.node_id] = std::chrono::steady_clock::now();
             live_telemetry_[snap.node_id] = snap;
         }
@@ -4681,6 +4818,7 @@ int MasterServer::run() {
                 {"role", r.role},
                 {"online", online},
                 {"status", online ? "online" : "offline"},
+                {"transport", tunnel_mgr.is_node_connected(r.node_id) ? "tunnel" : "direct"},
                 {"mac_address", r.mac_address}
             };
             if (auto it = live_telemetry_.find(r.node_id); it != live_telemetry_.end()) {
@@ -4695,7 +4833,7 @@ int MasterServer::run() {
         send_json(res, 200, {{"ok", true}, {"count", arr.size()}, {"nodes", std::move(arr)}});
     });
 
-    auto push_signers_to_node = [&](const std::string& control_url) {
+    auto push_signers_to_node = [&](const std::string& control_url, const std::string& expected_node_cn = "") {
         nlohmann::json sync_body = nlohmann::json::object();
         if (auto pdev = db_.get_paired_device()) {
             sync_body["paired_device_pubkey_pem"] = pdev->device_public_key_pem;
@@ -4710,7 +4848,7 @@ int MasterServer::run() {
         if (webui_signer_keypair_) {
             sync_body["webui_pubkey_pem"] = webui_signer_keypair_->public_pem;
         }
-        auto sync_cli = make_node_mtls_client(control_url, config_);
+        auto sync_cli = make_node_mtls_client(control_url, config_, expected_node_cn);
         sync_cli->set_read_timeout(4, 0);
         sync_cli->set_write_timeout(4, 0);
         sync_cli->Post("/node/sync-signers", sync_body.dump(), "application/json");
@@ -4817,7 +4955,7 @@ int MasterServer::run() {
             return;
         }
         if (ide_newly_registered) {
-            push_signers_to_node(target->second);
+            push_signers_to_node(target->second, target->first);
         }
         GatedActionRequest mreq;
         mreq.node_id = target->first;
@@ -5589,7 +5727,7 @@ int MasterServer::run() {
             rmm_store_.append_immutable_audit(
                 ident.username, ident.role, "desktop.session_start", ep->first, "", "ok",
                 "mode=mjpeg monitor=" + std::to_string(monitor) + " fps=" + std::to_string(fps) + " q=" + std::to_string(quality));
-            proxy_node_desktop_stream(res, ep->second, node_path, "multipart/x-mixed-replace; boundary=massframe");
+            proxy_node_desktop_stream(res, ep->second, node_path, "multipart/x-mixed-replace; boundary=massframe", ep->first);
         };
         wcb.stream_node_desktop_tiles = [&, node_in_tenant_scope](const httplib::Request& req, httplib::Response& res, const WebUiIdentity& ident) {
             const std::string node_id = req.get_param_value("node_id");
@@ -5624,9 +5762,13 @@ int MasterServer::run() {
                 "/node/desktop/tiles?fps=" + std::to_string(fps) +
                 "&quality=" + std::to_string(quality) +
                 "&monitor=" + std::to_string(monitor);
-            global_dt_streams.fetch_add(1);
-            proxy_node_desktop_stream(res, ep->second, node_path, "application/x-ndjson");
-            global_dt_streams.fetch_sub(1);
+            struct StreamSlotGuard {
+                std::atomic<int>& c;
+                explicit StreamSlotGuard(std::atomic<int>& a) : c(a) { c.fetch_add(1); }
+                ~StreamSlotGuard() { c.fetch_sub(1); }
+            };
+            auto slot = std::make_shared<StreamSlotGuard>(global_dt_streams);
+            proxy_node_desktop_stream(res, ep->second, node_path, "application/x-ndjson", ep->first, slot);
             rmm_store_.append_immutable_audit(
                 ident.username, ident.role, "desktop.session_end", ep->first, "", "ok",
                 "mode=tiles monitor=" + std::to_string(monitor));
@@ -5689,17 +5831,17 @@ int MasterServer::run() {
                 return {404, {{"ok", false}, {"error", "Target node is not connected"}}};
             }
             static std::mutex webui_input_cli_mu;
-            static std::unordered_map<std::string, decltype(make_node_mtls_client(ep->second, config_))> webui_input_clients;
+            static std::unordered_map<std::string, decltype(make_node_mtls_client(ep->second, config_, ep->first))> webui_input_clients;
             std::lock_guard<std::mutex> cli_lock(webui_input_cli_mu);
             auto& node_cli = webui_input_clients[ep->second];
             if (!node_cli) {
-                node_cli = make_node_mtls_client(ep->second, config_);
+                node_cli = make_node_mtls_client(ep->second, config_, ep->first);
                 node_cli->set_keep_alive(true);
                 node_cli->set_read_timeout(5, 0);
             }
             auto node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
             if (!node_res) {
-                node_cli = make_node_mtls_client(ep->second, config_);
+                node_cli = make_node_mtls_client(ep->second, config_, ep->first);
                 node_cli->set_keep_alive(true);
                 node_cli->set_read_timeout(5, 0);
                 node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
@@ -5725,7 +5867,7 @@ int MasterServer::run() {
             if (!ep) {
                 return {404, {{"ok", false}, {"error", "Target node is not connected"}}};
             }
-            auto node_cli = make_node_mtls_client(ep->second, config_);
+            auto node_cli = make_node_mtls_client(ep->second, config_, ep->first);
             node_cli->set_read_timeout(30, 0);
 
             nlohmann::json roots = nlohmann::json::array();
@@ -5800,7 +5942,7 @@ int MasterServer::run() {
                 send_json(res, 404, {{"ok", false}, {"error", "Target node is not connected"}});
                 return;
             }
-            auto stat_cli = make_node_mtls_client(ep->second, config_);
+            auto stat_cli = make_node_mtls_client(ep->second, config_, ep->first);
             stat_cli->set_read_timeout(15, 0);
             auto st_res = stat_cli->Post(
                 "/node/action",
@@ -5851,8 +5993,9 @@ int MasterServer::run() {
             };
             auto relay = std::make_shared<WebDlRelay>();
             auto cfg_copy = config_;
-            std::thread([relay, target_url, path_b64, total_size, cfg_copy]() {
-                auto ncli = make_node_mtls_client(target_url, cfg_copy);
+            const std::string expected_dl_cn = ep->first;
+            std::thread([relay, target_url, path_b64, total_size, cfg_copy, expected_dl_cn]() {
+                auto ncli = make_node_mtls_client(target_url, cfg_copy, expected_dl_cn);
                 ncli->set_connection_timeout(5, 0);
                 ncli->set_read_timeout(300, 0);
                 httplib::Request ureq;
@@ -5961,7 +6104,7 @@ int MasterServer::run() {
                 send_json(res, 404, {{"ok", false}, {"error", "Target node is not connected"}});
                 return;
             }
-            auto node_cli = make_node_mtls_client(ep->second, config_);
+            auto node_cli = make_node_mtls_client(ep->second, config_, ep->first);
             node_cli->set_read_timeout(120, 0);
             node_cli->set_write_timeout(120, 0);
             httplib::Headers fwd_hdrs = {{"X-MASS-Path-B64", path_b64}};
@@ -6355,6 +6498,7 @@ int MasterServer::run() {
 
         wcb.get_user_mfa = [&](const std::string& username) -> nlohmann::json {
             if (username == "admin") {
+                std::lock_guard<std::mutex> lk(admin_mfa_mu);
                 const auto raw = db_.get_setting("webui_admin_mfa_json").value_or("");
                 const auto parsed = nlohmann::json::parse(raw, nullptr, false);
                 return parsed.is_object() ? parsed : nlohmann::json{{"enabled", false}};
@@ -6364,10 +6508,19 @@ int MasterServer::run() {
         wcb.set_user_mfa = [&](const std::string& username, bool enabled,
                                const std::string& secret_enc, const std::string& recovery_codes_json) -> bool {
             if (username == "admin") {
+                std::lock_guard<std::mutex> lk(admin_mfa_mu);
+                std::int64_t keep_step = 0;
+                if (enabled) {
+                    const auto prev_raw = db_.get_setting("webui_admin_mfa_json").value_or("{}");
+                    const auto prev = nlohmann::json::parse(prev_raw, nullptr, false);
+                    if (prev.is_object() && prev.value("secret_enc", "") == secret_enc) {
+                        keep_step = prev.value("last_step", static_cast<std::int64_t>(0));
+                    }
+                }
                 const nlohmann::json j = {
                     {"enabled", enabled},
                     {"secret_enc", secret_enc},
-                    {"last_step", 0},
+                    {"last_step", keep_step},
                     {"recovery_codes_json", recovery_codes_json}
                 };
                 return db_.set_setting("webui_admin_mfa_json", j.dump());
@@ -6376,6 +6529,7 @@ int MasterServer::run() {
         };
         wcb.update_user_totp_last_step = [&](const std::string& username, std::int64_t step) -> bool {
             if (username == "admin") {
+                std::lock_guard<std::mutex> lk(admin_mfa_mu);
                 const auto raw = db_.get_setting("webui_admin_mfa_json").value_or("{}");
                 auto parsed = nlohmann::json::parse(raw, nullptr, false);
                 if (!parsed.is_object()) return false;
@@ -6395,6 +6549,12 @@ int MasterServer::run() {
                 {"redirect_uri", c.value("redirect_uri", "")},
                 {"scopes", c.value("scopes", "openid profile email")}
             };
+        };
+        wcb.get_oidc_full_config = [&]() -> nlohmann::json {
+            return rmm_store_.get_oidc_config(true);
+        };
+        wcb.bind_session_revoker = [&](std::function<void(const std::string&)> fn) {
+            revoke_webui_user_sessions = std::move(fn);
         };
 
         const auto direct_node_action_fn = wcb.direct_node_action;
@@ -6582,8 +6742,19 @@ int MasterServer::run() {
             }
             if (method == "POST" && subpath == "users/delete") {
                 if (!require_cap("manage_rbac")) return {403, {{"ok", false}, {"error", "Admin role required"}}};
-                const bool ok_u = rmm_store_.delete_rbac_user(body.value("id", static_cast<std::int64_t>(0)));
-                audit("rbac.delete_user", "master", ok_u ? "ok" : "error");
+                const auto del_id = body.value("id", static_cast<std::int64_t>(0));
+                std::string del_username;
+                for (const auto& u : rmm_store_.list_rbac_users()) {
+                    if (u.value("id", static_cast<std::int64_t>(0)) == del_id) {
+                        del_username = u.value("username", "");
+                        break;
+                    }
+                }
+                const bool ok_u = rmm_store_.delete_rbac_user(del_id);
+                if (ok_u && !del_username.empty() && revoke_webui_user_sessions) {
+                    revoke_webui_user_sessions(del_username);
+                }
+                audit("rbac.delete_user", del_username.empty() ? "master" : del_username, ok_u ? "ok" : "error");
                 return {ok_u ? 200 : 400, {{"ok", ok_u}}};
             }
             if (method == "GET" && subpath == "apikeys") {
@@ -6932,6 +7103,20 @@ int MasterServer::run() {
                 }
                 return {200, {{"ok", true}, {"revoked", std::move(arr)}}};
             }
+            if (method == "GET" && subpath == "tunnels") {
+                if (!require_cap("read_fleet")) return {403, {{"ok", false}, {"error", "Permission denied"}}};
+                nlohmann::json arr = nlohmann::json::array();
+                for (const auto& ts : tunnel_mgr.list_sessions()) {
+                    arr.push_back({
+                        {"node_id", ts.node_id},
+                        {"peer_ip", ts.peer_ip},
+                        {"cert_serial", ts.cert_serial},
+                        {"connected_at", ts.connected_at},
+                        {"last_pong_at", ts.last_pong_at}
+                    });
+                }
+                return {200, {{"ok", true}, {"count", arr.size()}, {"tunnels", std::move(arr)}}};
+            }
             if (method == "POST" && subpath == "certs/revoke") {
                 if (!require_cap("manage_rbac")) return {403, {{"ok", false}, {"error", "Admin role required"}}};
                 const std::string serial = body.value("serial", "");
@@ -6939,6 +7124,8 @@ int MasterServer::run() {
                 const std::string reason = body.value("reason", "admin_revoke");
                 if (serial.empty()) return {400, {{"ok", false}, {"error", "serial is required"}}};
                 if (!db_.revoke_cert(serial, nid, reason)) return {500, {{"ok", false}, {"error", "Failed to revoke certificate"}}};
+                if (!nid.empty()) (void)tunnel_mgr.disconnect_node(nid, "cert_revoked:" + serial);
+                tunnel_mgr.sweep_revoked_certs();
                 rmm_store_.append_immutable_audit(ident.username, ident.role, "cert.revoked", nid, "", "ok", "serial=" + serial + " reason=" + reason);
                 return {200, {{"ok", true}, {"serial", serial}, {"node_id", nid}}};
             }
@@ -7177,6 +7364,15 @@ int MasterServer::run() {
                 if (!iss.empty()) {
                     const auto uv = rmm::validate_outbound_url(iss, false, false);
                     if (!uv.allowed) return {400, {{"ok", false}, {"error", "Invalid OIDC issuer_url: " + uv.error}}};
+                }
+                const std::string ruri = body.value("redirect_uri", "");
+                if (!ruri.empty()) {
+                    const bool is_local_cb =
+                        ruri.rfind("http://127.0.0.1", 0) == 0 ||
+                        ruri.rfind("http://localhost", 0) == 0;
+                    if (!is_local_cb && ruri.rfind("https://", 0) != 0) {
+                        return {400, {{"ok", false}, {"error", "OIDC redirect_uri must use https:// (or localhost http:// for local testing)"}}};
+                    }
                 }
                 const bool ok = rmm_store_.save_oidc_config(body);
                 audit("auth.oidc_update", "master", ok ? "ok" : "error", "");
@@ -8382,24 +8578,6 @@ int MasterServer::run() {
         });
     }
 
-    TunnelManagerConfig tcfg;
-    tcfg.listen_host = config_.bind_host;
-    tcfg.listen_port = config_.tunnel_port;
-    tcfg.ca_cert_path = config_.ca_cert_path;
-    tcfg.server_cert_path = config_.server_cert_path;
-    tcfg.server_key_path = config_.server_key_path;
-    tcfg.trusted_relay_ips = config_.trusted_relay_ips;
-    tcfg.is_cert_revoked = [this](const std::string& serial) { return db_.is_cert_revoked(serial); };
-    tcfg.on_audit_event = [this](const std::string& nid, const std::string& ev, const std::string& detail) {
-        const std::string sev = (ev == "tunnel.conflict_rejected" || ev == "tunnel.close_revoked") ? "critical" : "info";
-        rmm_store_.append_immutable_audit("tunnel_mgr", "system", ev, nid, "", sev == "critical" ? "blocked" : "ok", detail);
-        if (ev == "tunnel.conflict_rejected") {
-            rmm_store_.open_or_update_alert(
-                "node_tunnel_ip_conflict", "critical", nid, 1,
-                "Tunnel IP Conflict Rejected on " + nid, detail);
-        }
-    };
-    TunnelManager tunnel_mgr(std::move(tcfg));
     if (config_.tunnel_port > 0) {
         if (!tunnel_mgr.start()) {
             std::cerr << "[MASS Master " MASS_VERSION_TAG "] WARNING: Failed to start mTLS tunnel listener on port "

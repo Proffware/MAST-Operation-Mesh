@@ -84,7 +84,10 @@ struct WebUiCallbacks {
     std::function<nlohmann::json(const std::string& username)> get_user_mfa;
     std::function<bool(const std::string& username, bool enabled, const std::string& secret_enc, const std::string& recovery_codes_json)> set_user_mfa;
     std::function<bool(const std::string& username, std::int64_t step)> update_user_totp_last_step;
+    std::function<bool(const std::string& username, const std::string& expected_hash, const std::string& new_recovery_codes_json)> consume_user_recovery_code;
     std::function<nlohmann::json()> get_oidc_public_status;
+    std::function<nlohmann::json()> get_oidc_full_config;
+    std::function<void(std::function<void(const std::string&)>)> bind_session_revoker;
     std::function<std::pair<int, nlohmann::json>(
         const std::string& method,
         const std::string& subpath,

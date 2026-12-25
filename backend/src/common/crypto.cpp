@@ -332,6 +332,23 @@ std::string sha256_hex(const std::string &text) {
       reinterpret_cast<const uint8_t *>(text.data()), text.size()));
 }
 
+std::array<uint8_t, 32> sha256_bytes(std::span<const uint8_t> data) {
+  std::array<uint8_t, 32> out{};
+  raii::EvpMdCtxPtr ctx(EVP_MD_CTX_new());
+  if (!ctx)
+    return out;
+  std::array<uint8_t, EVP_MAX_MD_SIZE> digest{};
+  unsigned int digest_len = 0;
+  if (EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) == 1 &&
+      (data.empty() ||
+       EVP_DigestUpdate(ctx.get(), data.data(), data.size()) == 1) &&
+      EVP_DigestFinal_ex(ctx.get(), digest.data(), &digest_len) == 1 &&
+      digest_len >= 32) {
+    std::memcpy(out.data(), digest.data(), 32);
+  }
+  return out;
+}
+
 std::optional<std::string> sha256_file_hex(const std::filesystem::path &path) {
   std::ifstream file(path, std::ios::binary);
   if (!file.is_open())
@@ -397,6 +414,20 @@ std::string base64_encode(std::span<const uint8_t> data) {
     return {};
   out.resize(static_cast<std::size_t>(written));
   return out;
+}
+
+std::string base64url_encode(std::span<const uint8_t> data) {
+  std::string b64 = base64_encode(data);
+  while (!b64.empty() && b64.back() == '=') {
+    b64.pop_back();
+  }
+  for (char &ch : b64) {
+    if (ch == '+')
+      ch = '-';
+    else if (ch == '/')
+      ch = '_';
+  }
+  return b64;
 }
 
 std::optional<std::vector<uint8_t>> base64_decode(const std::string &encoded) {
@@ -843,6 +874,32 @@ std::string extract_peer_cert_cn(const void *ssl_ptr) {
     return {};
   return std::string(buf.data(), static_cast<std::size_t>(std::min<int>(
                                      n, static_cast<int>(buf.size() - 1))));
+}
+
+std::string extract_peer_cert_serial_hex(const void *ssl_ptr) {
+  if (!ssl_ptr)
+    return {};
+  const SSL *ssl = static_cast<const SSL *>(ssl_ptr);
+  raii::X509Ptr peer(SSL_get1_peer_certificate(ssl));
+  if (!peer)
+    return {};
+  const ASN1_INTEGER *serial = X509_get0_serialNumber(peer.get());
+  if (!serial)
+    return {};
+  BIGNUM *bn = ASN1_INTEGER_to_BN(serial, nullptr);
+  if (!bn)
+    return {};
+  char *hex = BN_bn2hex(bn);
+  BN_free(bn);
+  if (!hex)
+    return {};
+  std::string out(hex);
+  OPENSSL_free(hex);
+  for (char &c : out) {
+    if (c >= 'a' && c <= 'f')
+      c = static_cast<char>(c - 'a' + 'A');
+  }
+  return out;
 }
 
 AttestationVerifyResult

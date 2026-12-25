@@ -1,5 +1,6 @@
 #include "mass/webui.hpp"
 #include "mass/crypto.hpp"
+#include "mass/oidc.hpp"
 #include "mass/rmm.hpp"
 
 #include <algorithm>
@@ -206,12 +207,19 @@ std::optional<std::string> load_webui_vendor_asset(const std::string& configured
     return std::nullopt;
 }
 
+std::atomic<bool> g_webui_tls_active{false};
+
 void apply_security_headers(httplib::Response& res, bool is_html = false) {
     res.set_header("X-Frame-Options", "DENY");
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("Referrer-Policy", "no-referrer");
     res.set_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.set_header("Cross-Origin-Opener-Policy", "same-origin");
+    res.set_header("Cross-Origin-Resource-Policy", "same-origin");
     res.set_header("Cache-Control", "no-store, max-age=0");
+    if (g_webui_tls_active.load()) {
+        res.set_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
     if (is_html) {
         res.set_header(
             "Content-Security-Policy",
@@ -239,11 +247,18 @@ bool verify_same_origin_post(const httplib::Request& req, httplib::Response& res
     const std::string origin = req.get_header_value("Origin");
     const std::string host = req.get_header_value("Host");
     if (!origin.empty() && !host.empty()) {
-        const std::string expected_http = "http://" + host;
         const std::string expected_https = "https://" + host;
-        if (origin != expected_http && origin != expected_https) {
-            send_webui_json(res, 403, {{"ok", false}, {"error", "Origin mismatch"}});
-            return false;
+        if (g_webui_tls_active.load()) {
+            if (origin != expected_https) {
+                send_webui_json(res, 403, {{"ok", false}, {"error", "Origin mismatch (HTTPS required)"}});
+                return false;
+            }
+        } else {
+            const std::string expected_http = "http://" + host;
+            if (origin != expected_http && origin != expected_https) {
+                send_webui_json(res, 403, {{"ok", false}, {"error", "Origin mismatch"}});
+                return false;
+            }
         }
     }
     return true;
@@ -284,6 +299,7 @@ struct WebUiRuntimeState {
     int recovery_uses_remaining = 3;
     bool use_tls = false;
     std::mutex mu;
+    std::mutex mfa_mu;
     std::unordered_map<std::string, SessionRecord> sessions;
     std::unordered_map<std::string, MfaChallengeRecord> mfa_challenges;
     std::unordered_map<std::string, PendingMfaSetupRecord> pending_mfa_setups;
@@ -292,14 +308,48 @@ struct WebUiRuntimeState {
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> locked_until;
     std::unordered_map<std::string, std::deque<std::chrono::steady_clock::time_point>> api_requests;
 
+    static constexpr std::size_t kMaxRateMapEntries = 4096;
+
+    void prune_rate_maps_locked(std::chrono::steady_clock::time_point now) {
+        if (locked_until.size() >= kMaxRateMapEntries / 2) {
+            for (auto it = locked_until.begin(); it != locked_until.end();) {
+                if (it->second <= now) it = locked_until.erase(it);
+                else ++it;
+            }
+        }
+        if (login_fails.size() >= kMaxRateMapEntries / 2) {
+            for (auto it = login_fails.begin(); it != login_fails.end();) {
+                while (!it->second.empty() && now - it->second.front() > std::chrono::seconds(300)) {
+                    it->second.pop_front();
+                }
+                if (it->second.empty()) it = login_fails.erase(it);
+                else ++it;
+            }
+        }
+        if (api_requests.size() >= kMaxRateMapEntries / 2) {
+            for (auto it = api_requests.begin(); it != api_requests.end();) {
+                while (!it->second.empty() && now - it->second.front() > std::chrono::seconds(60)) {
+                    it->second.pop_front();
+                }
+                if (it->second.empty()) it = api_requests.erase(it);
+                else ++it;
+            }
+        }
+    }
+
+    oidc::OidcDiscoveryCache oidc_cache;
+
     bool check_login_rate_limit(const std::string& key) {
         std::lock_guard<std::mutex> lk(mu);
         const auto now = std::chrono::steady_clock::now();
+        prune_rate_maps_locked(now);
         if (auto it = locked_until.find(key); it != locked_until.end()) {
             if (it->second > now) return false;
             locked_until.erase(it);
         }
-        auto& q = login_fails[key];
+        auto it = login_fails.find(key);
+        if (it == login_fails.end()) return true;
+        auto& q = it->second;
         while (!q.empty() && now - q.front() > std::chrono::seconds(300)) {
             q.pop_front();
         }
@@ -309,12 +359,16 @@ struct WebUiRuntimeState {
     void record_login_failure(const std::string& key) {
         std::lock_guard<std::mutex> lk(mu);
         const auto now = std::chrono::steady_clock::now();
+        prune_rate_maps_locked(now);
+        if (login_fails.size() >= kMaxRateMapEntries && login_fails.find(key) == login_fails.end()) {
+            return;
+        }
         auto& q = login_fails[key];
         while (!q.empty() && now - q.front() > std::chrono::seconds(300)) {
             q.pop_front();
         }
         q.push_back(now);
-        if (q.size() >= 5) {
+        if (q.size() >= 5 && (locked_until.size() < kMaxRateMapEntries || locked_until.find(key) != locked_until.end())) {
             locked_until[key] = now + std::chrono::seconds(300);
         }
     }
@@ -328,6 +382,10 @@ struct WebUiRuntimeState {
     bool check_api_rate_limit(const std::string& ip) {
         std::lock_guard<std::mutex> lk(mu);
         const auto now = std::chrono::steady_clock::now();
+        prune_rate_maps_locked(now);
+        if (api_requests.size() >= kMaxRateMapEntries && api_requests.find(ip) == api_requests.end()) {
+            return false;
+        }
         auto& q = api_requests[ip];
         while (!q.empty() && now - q.front() > std::chrono::seconds(60)) {
             q.pop_front();
@@ -406,6 +464,20 @@ struct WebUiRuntimeState {
     void revoke_all_sessions() {
         std::lock_guard<std::mutex> lk(mu);
         sessions.clear();
+    }
+
+    void revoke_user_sessions(const std::string& username) {
+        if (username.empty()) return;
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto it = sessions.begin(); it != sessions.end();) {
+            if (it->second.ident.username == username) it = sessions.erase(it);
+            else ++it;
+        }
+        for (auto it = mfa_challenges.begin(); it != mfa_challenges.end();) {
+            if (it->second.ident.username == username) it = mfa_challenges.erase(it);
+            else ++it;
+        }
+        pending_mfa_setups.erase(username);
     }
 };
 
@@ -547,7 +619,10 @@ void mount_webui_routes(
         const std::string sid = extract_cookie(req, "mass_webui_sid");
         const auto rec = st->validate_session_record(sid);
         const bool pwd_set = cbp->get_password_hash && !cbp->get_password_hash().empty();
-        const bool is_local = is_loopback_host(req.remote_addr);
+        const bool is_proxied =
+            req.has_header("CF-Ray") || req.has_header("CF-Connecting-IP") ||
+            req.has_header("X-Forwarded-For") || req.has_header("Forwarded");
+        const bool is_local = is_loopback_host(req.remote_addr) && !is_proxied;
         nlohmann::json out = {
             {"authenticated", rec.has_value()},
             {"password_configured", pwd_set},
@@ -751,40 +826,50 @@ void mount_webui_routes(
             send_webui_json(res, 503, {{"ok", false}, {"error", "MFA store unavailable"}});
             return;
         }
-        const auto mfa = cbp->get_user_mfa(ident.username);
-        const auto secret_opt = rmm::unprotect_secret(mfa.value("secret_enc", ""));
-        if (!mfa.value("enabled", false) || !secret_opt || secret_opt->empty()) {
-            send_webui_json(res, 401, {{"ok", false}, {"error", "MFA secret unavailable"}});
+        const std::string acct_key = "mfa_acct:" + ident.username;
+        if (!st->check_login_rate_limit(acct_key)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Account MFA verification locked out for 5 minutes."}});
             return;
         }
         bool ok_mfa = false;
-        std::int64_t matched_step = 0;
-        if (rmm::verify_totp_sha1(*secret_opt, code, 0, 1, mfa.value("last_step", static_cast<std::int64_t>(0)), &matched_step)) {
-            ok_mfa = cbp->update_user_totp_last_step(ident.username, matched_step);
-        } else {
-            const nlohmann::json rc_arr = nlohmann::json::parse(mfa.value("recovery_codes_json", "[]"), nullptr, false);
-            if (rc_arr.is_array()) {
-                nlohmann::json remaining = nlohmann::json::array();
-                bool used_one = false;
-                for (const nlohmann::json& entry : rc_arr) {
-                    if (!used_one && entry.is_string() && verify_password_pbkdf2(code, entry.get_ref<const std::string&>())) {
-                        used_one = true;
-                        continue;
+        {
+            std::lock_guard<std::mutex> mfa_lk(st->mfa_mu);
+            const auto mfa = cbp->get_user_mfa(ident.username);
+            const auto secret_opt = rmm::unprotect_secret(mfa.value("secret_enc", ""));
+            if (!mfa.value("enabled", false) || !secret_opt || secret_opt->empty()) {
+                send_webui_json(res, 401, {{"ok", false}, {"error", "MFA secret unavailable"}});
+                return;
+            }
+            std::int64_t matched_step = 0;
+            if (rmm::verify_totp_sha1(*secret_opt, code, 0, 1, mfa.value("last_step", static_cast<std::int64_t>(0)), &matched_step)) {
+                ok_mfa = cbp->update_user_totp_last_step(ident.username, matched_step);
+            } else {
+                const nlohmann::json rc_arr = nlohmann::json::parse(mfa.value("recovery_codes_json", "[]"), nullptr, false);
+                if (rc_arr.is_array()) {
+                    nlohmann::json remaining = nlohmann::json::array();
+                    bool used_one = false;
+                    for (const nlohmann::json& entry : rc_arr) {
+                        if (!used_one && entry.is_string() && verify_password_pbkdf2(code, entry.get_ref<const std::string&>())) {
+                            used_one = true;
+                            continue;
+                        }
+                        remaining.push_back(entry);
                     }
-                    remaining.push_back(entry);
-                }
-                if (used_one && cbp->set_user_mfa) {
-                    ok_mfa = cbp->set_user_mfa(ident.username, true, mfa.value("secret_enc", ""), remaining.dump());
+                    if (used_one && cbp->set_user_mfa) {
+                        ok_mfa = cbp->set_user_mfa(ident.username, true, mfa.value("secret_enc", ""), remaining.dump());
+                    }
                 }
             }
         }
         if (!ok_mfa) {
             st->record_login_failure("mfa:" + ip);
+            st->record_login_failure(acct_key);
             if (cbp->on_auth_audit) cbp->on_auth_audit("webui_mfa:" + ident.username, "rejected");
             send_webui_json(res, 401, {{"ok", false}, {"error", "Invalid or replayed MFA code"}});
             return;
         }
         st->clear_login_failures("mfa:" + ip);
+        st->clear_login_failures(acct_key);
         if (cbp->on_auth_audit) cbp->on_auth_audit("webui_mfa:" + ident.username, "ok");
         const auto [sid, csrf] = st->create_session(ident);
         std::string cookie = "mass_webui_sid=" + sid + "; HttpOnly; SameSite=Strict; Path=/";
@@ -802,6 +887,29 @@ void mount_webui_routes(
     svr.Post("/api/auth/mfa/setup", [st, cbp](const httplib::Request& req, httplib::Response& res) {
         WebUiIdentity ident;
         if (!require_webui_auth(*st, *cbp, req, res, true, "read_fleet", &ident)) return;
+        const std::string acct_key = "mfa_setup:" + ident.username;
+        if (!st->check_login_rate_limit(acct_key)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Too many MFA setup attempts. Locked out for 5 minutes."}});
+            return;
+        }
+        const auto body = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body, nullptr, false);
+        if (cbp->get_user_mfa) {
+            const auto existing = cbp->get_user_mfa(ident.username);
+            if (existing.value("enabled", false)) {
+                const std::string cur_code = body.is_object() ? body.value("current_code", body.value("code", "")) : "";
+                const auto cur_secret = rmm::unprotect_secret(existing.value("secret_enc", ""));
+                std::int64_t step = 0;
+                std::lock_guard<std::mutex> mfa_lk(st->mfa_mu);
+                if (!cur_secret || cur_code.empty() ||
+                    !rmm::verify_totp_sha1(*cur_secret, cur_code, 0, 1, existing.value("last_step", static_cast<std::int64_t>(0)), &step)) {
+                    st->record_login_failure(acct_key);
+                    send_webui_json(res, 401, {{"ok", false}, {"error", "Current TOTP code required to replace existing MFA"}});
+                    return;
+                }
+                if (cbp->update_user_totp_last_step) cbp->update_user_totp_last_step(ident.username, step);
+            }
+        }
+        st->clear_login_failures(acct_key);
         const std::string secret_b32 = rmm::generate_totp_secret_base32(20);
         if (secret_b32.empty()) {
             send_webui_json(res, 500, {{"ok", false}, {"error", "Failed to generate TOTP secret"}});
@@ -831,6 +939,11 @@ void mount_webui_routes(
     svr.Post("/api/auth/mfa/confirm", [st, cbp](const httplib::Request& req, httplib::Response& res) {
         WebUiIdentity ident;
         if (!require_webui_auth(*st, *cbp, req, res, true, "read_fleet", &ident)) return;
+        const std::string acct_key = "mfa_confirm:" + ident.username;
+        if (!st->check_login_rate_limit(acct_key)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Too many MFA confirm attempts. Locked out for 5 minutes."}});
+            return;
+        }
         if (!cbp->set_user_mfa) {
             send_webui_json(res, 503, {{"ok", false}, {"error", "MFA store unavailable"}});
             return;
@@ -849,19 +962,29 @@ void mount_webui_routes(
         }
         std::int64_t step = 0;
         if (!rmm::verify_totp_sha1(setup.secret_b32, code, 0, 1, 0, &step)) {
+            st->record_login_failure(acct_key);
             send_webui_json(res, 400, {{"ok", false}, {"error", "Invalid verification code"}});
             return;
         }
-        nlohmann::json hash_arr = nlohmann::json::array();
-        for (const auto& h : setup.recovery_hashes) hash_arr.push_back(h);
-        if (!cbp->set_user_mfa(ident.username, true, rmm::protect_secret(setup.secret_b32), hash_arr.dump())) {
-            send_webui_json(res, 500, {{"ok", false}, {"error", "Failed to save MFA configuration"}});
-            return;
+        {
+            std::lock_guard<std::mutex> mfa_lk(st->mfa_mu);
+            nlohmann::json hash_arr = nlohmann::json::array();
+            for (const auto& h : setup.recovery_hashes) hash_arr.push_back(h);
+            if (!cbp->set_user_mfa(ident.username, true, rmm::protect_secret(setup.secret_b32), hash_arr.dump())) {
+                send_webui_json(res, 500, {{"ok", false}, {"error", "Failed to save MFA configuration"}});
+                return;
+            }
+            if (cbp->update_user_totp_last_step) cbp->update_user_totp_last_step(ident.username, step);
         }
-        if (cbp->update_user_totp_last_step) cbp->update_user_totp_last_step(ident.username, step);
+        st->clear_login_failures(acct_key);
+        const std::string cur_sid = extract_cookie(req, "mass_webui_sid");
         {
             std::lock_guard<std::mutex> lk(st->mu);
             st->pending_mfa_setups.erase(ident.username);
+            for (auto it = st->sessions.begin(); it != st->sessions.end();) {
+                if (it->second.ident.username == ident.username && it->first != cur_sid) it = st->sessions.erase(it);
+                else ++it;
+            }
         }
         if (cbp->on_auth_audit) cbp->on_auth_audit("webui_mfa_enabled:" + ident.username, "ok");
         send_webui_json(res, 200, {{"ok", true}, {"mfa_enabled", true}});
@@ -870,39 +993,239 @@ void mount_webui_routes(
     svr.Post("/api/auth/mfa/disable", [st, cbp](const httplib::Request& req, httplib::Response& res) {
         WebUiIdentity ident;
         if (!require_webui_auth(*st, *cbp, req, res, true, "read_fleet", &ident)) return;
+        const std::string acct_key = "mfa_disable:" + ident.username;
+        if (!st->check_login_rate_limit(acct_key)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Too many MFA disable attempts. Locked out for 5 minutes."}});
+            return;
+        }
         if (!cbp->get_user_mfa || !cbp->set_user_mfa) {
             send_webui_json(res, 503, {{"ok", false}, {"error", "MFA store unavailable"}});
             return;
         }
         const auto body = nlohmann::json::parse(req.body, nullptr, false);
         const std::string code = body.is_object() ? body.value("code", "") : "";
-        const auto mfa = cbp->get_user_mfa(ident.username);
-        const auto secret_opt = rmm::unprotect_secret(mfa.value("secret_enc", ""));
-        if (!mfa.value("enabled", false) || !secret_opt ||
-            !rmm::verify_totp_sha1(*secret_opt, code, 0, 1, mfa.value("last_step", static_cast<std::int64_t>(0)))) {
+        bool disabled_ok = false;
+        {
+            std::lock_guard<std::mutex> mfa_lk(st->mfa_mu);
+            const auto mfa = cbp->get_user_mfa(ident.username);
+            const auto secret_opt = rmm::unprotect_secret(mfa.value("secret_enc", ""));
+            std::int64_t matched_step = 0;
+            if (!mfa.value("enabled", false) || !secret_opt ||
+                !rmm::verify_totp_sha1(*secret_opt, code, 0, 1, mfa.value("last_step", static_cast<std::int64_t>(0)), &matched_step)) {
+                disabled_ok = false;
+            } else {
+                if (cbp->update_user_totp_last_step) cbp->update_user_totp_last_step(ident.username, matched_step);
+                disabled_ok = cbp->set_user_mfa(ident.username, false, "", "[]");
+            }
+        }
+        if (!disabled_ok) {
+            st->record_login_failure(acct_key);
             send_webui_json(res, 401, {{"ok", false}, {"error", "Valid current TOTP code required to disable MFA"}});
             return;
         }
-        (void)cbp->set_user_mfa(ident.username, false, "", "[]");
+        st->clear_login_failures(acct_key);
+        const std::string cur_sid = extract_cookie(req, "mass_webui_sid");
+        {
+            std::lock_guard<std::mutex> lk(st->mu);
+            for (auto it = st->sessions.begin(); it != st->sessions.end();) {
+                if (it->second.ident.username == ident.username && it->first != cur_sid) it = st->sessions.erase(it);
+                else ++it;
+            }
+        }
         if (cbp->on_auth_audit) cbp->on_auth_audit("webui_mfa_disabled:" + ident.username, "ok");
         send_webui_json(res, 200, {{"ok", true}, {"mfa_enabled", false}});
     });
 
-    svr.Get("/api/auth/oidc/status", [](const httplib::Request&, httplib::Response& res) {
-        send_webui_json(res, 200, {
-            {"ok", true},
-            {"enabled", false},
-            {"experimental", true},
-            {"callback_implemented", false}
-        });
+    svr.Get("/api/auth/oidc/status", [cbp](const httplib::Request&, httplib::Response& res) {
+        nlohmann::json out = cbp->get_oidc_public_status
+            ? cbp->get_oidc_public_status()
+            : nlohmann::json{{"ok", true}, {"enabled", false}};
+        out["ok"] = true;
+        out["experimental"] = false;
+        out["callback_implemented"] = true;
+        send_webui_json(res, 200, out);
     });
 
-    svr.Get("/api/auth/oidc/login", [](const httplib::Request&, httplib::Response& res) {
-        send_webui_json(res, 501, {
-            {"ok", false},
-            {"experimental", true},
-            {"error", "OIDC callback and JWKS RS256/ES256 verification are experimental and disabled"}
-        });
+    svr.Get("/api/auth/oidc/login", [st, cbp](const httplib::Request& req, httplib::Response& res) {
+        const std::string ip = req.remote_addr.empty() ? "unknown" : req.remote_addr;
+        if (!st->check_login_rate_limit("oidc:" + ip)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Too many OIDC attempts. Retry shortly."}});
+            return;
+        }
+        if (!cbp->get_oidc_full_config) {
+            send_webui_json(res, 503, {{"ok", false}, {"error", "OIDC store unavailable"}});
+            return;
+        }
+        const nlohmann::json cfg = cbp->get_oidc_full_config();
+        if (!cfg.value("enabled", false)) {
+            send_webui_json(res, 404, {{"ok", false}, {"error", "OIDC SSO is not enabled"}});
+            return;
+        }
+        const std::string issuer = cfg.value("issuer_url", "");
+        const std::string client_id = cfg.value("client_id", "");
+        const std::string redirect_uri = cfg.value("redirect_uri", "");
+        const std::string scopes = cfg.value("scopes", "openid profile email");
+        if (issuer.empty() || client_id.empty() || redirect_uri.empty()) {
+            send_webui_json(res, 400, {{"ok", false}, {"error", "OIDC configuration incomplete"}});
+            return;
+        }
+        const bool allow_local_http = (issuer.rfind("http://127.0.0.1", 0) == 0 || issuer.rfind("http://localhost", 0) == 0);
+        const auto disc = st->oidc_cache.fetch_discovery(issuer, allow_local_http);
+        if (!disc.ok) {
+            send_webui_json(res, 502, {{"ok", false}, {"error", "OIDC discovery failed: " + disc.error}});
+            return;
+        }
+        const auto pkce = oidc::generate_pkce_s256();
+        const std::string state_tok = random_hex(24);
+        const std::string nonce = random_hex(24);
+        const std::string bind_tok = random_hex(24);
+        if (pkce.code_verifier.empty() || state_tok.empty() || nonce.empty() || bind_tok.empty()) {
+            send_webui_json(res, 500, {{"ok", false}, {"error", "CSPRNG failure"}});
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(st->mu);
+            const auto now = std::chrono::steady_clock::now();
+            for (auto it = st->oidc_states.begin(); it != st->oidc_states.end();) {
+                if (it->second.expires_at < now) it = st->oidc_states.erase(it);
+                else ++it;
+            }
+            if (st->oidc_states.size() >= 512) {
+                send_webui_json(res, 429, {{"ok", false}, {"error", "Too many concurrent OIDC logins"}});
+                return;
+            }
+            st->oidc_states[state_tok] = OidcStateRecord{
+                pkce.code_verifier, nonce + ":" + bind_tok, now + std::chrono::seconds(300)};
+        }
+        std::string bind_cookie = "mass_oidc_bind=" + bind_tok + "; HttpOnly; SameSite=Lax; Path=/api/auth/oidc/callback; Max-Age=300";
+        if (st->use_tls) bind_cookie += "; Secure";
+        res.set_header("Set-Cookie", bind_cookie);
+
+        const std::string sep = (disc.authorization_endpoint.find('?') == std::string::npos) ? "?" : "&";
+        const std::string auth_url =
+            disc.authorization_endpoint + sep +
+            "response_type=code" +
+            "&client_id=" + oidc::url_encode_component(client_id) +
+            "&redirect_uri=" + oidc::url_encode_component(redirect_uri) +
+            "&scope=" + oidc::url_encode_component(scopes) +
+            "&state=" + oidc::url_encode_component(state_tok) +
+            "&nonce=" + oidc::url_encode_component(nonce) +
+            "&code_challenge=" + oidc::url_encode_component(pkce.code_challenge) +
+            "&code_challenge_method=S256";
+        apply_security_headers(res, false);
+        res.set_redirect(auth_url, 302);
+    });
+
+    svr.Get("/api/auth/oidc/callback", [st, cbp](const httplib::Request& req, httplib::Response& res) {
+        const std::string ip = req.remote_addr.empty() ? "unknown" : req.remote_addr;
+        if (!st->check_login_rate_limit("oidc_cb:" + ip)) {
+            send_webui_json(res, 429, {{"ok", false}, {"error", "Too many OIDC callback attempts"}});
+            return;
+        }
+        std::string clear_bind = "mass_oidc_bind=; HttpOnly; SameSite=Lax; Path=/api/auth/oidc/callback; Max-Age=0";
+        if (st->use_tls) clear_bind += "; Secure";
+        res.set_header("Set-Cookie", clear_bind);
+
+        if (!req.has_param("state") || !req.has_param("code")) {
+            st->record_login_failure("oidc_cb:" + ip);
+            send_webui_json(res, 400, {{"ok", false}, {"error", "Missing OIDC state or code"}});
+            return;
+        }
+        const std::string state_tok = req.get_param_value("state");
+        const std::string code = req.get_param_value("code");
+        const std::string bind_cookie = extract_cookie(req, "mass_oidc_bind");
+        OidcStateRecord rec;
+        {
+            std::lock_guard<std::mutex> lk(st->mu);
+            auto it = st->oidc_states.find(state_tok);
+            if (it == st->oidc_states.end() || it->second.expires_at < std::chrono::steady_clock::now()) {
+                if (it != st->oidc_states.end()) st->oidc_states.erase(it);
+                st->record_login_failure("oidc_cb:" + ip);
+                send_webui_json(res, 401, {{"ok", false}, {"error", "Invalid or expired OIDC state"}});
+                return;
+            }
+            rec = std::move(it->second);
+            st->oidc_states.erase(it);
+        }
+        const auto sep_pos = rec.nonce.find(':');
+        if (sep_pos == std::string::npos) {
+            send_webui_json(res, 500, {{"ok", false}, {"error", "Malformed OIDC state record"}});
+            return;
+        }
+        const std::string expected_nonce = rec.nonce.substr(0, sep_pos);
+        const std::string expected_bind = rec.nonce.substr(sep_pos + 1);
+        if (bind_cookie.empty() || !crypto::constant_time_equals(bind_cookie, expected_bind)) {
+            st->record_login_failure("oidc_cb:" + ip);
+            send_webui_json(res, 401, {{"ok", false}, {"error", "OIDC browser binding mismatch"}});
+            return;
+        }
+
+        if (!cbp->get_oidc_full_config) {
+            send_webui_json(res, 503, {{"ok", false}, {"error", "OIDC store unavailable"}});
+            return;
+        }
+        const nlohmann::json cfg = cbp->get_oidc_full_config();
+        if (!cfg.value("enabled", false)) {
+            send_webui_json(res, 404, {{"ok", false}, {"error", "OIDC SSO is disabled"}});
+            return;
+        }
+        const std::string issuer = cfg.value("issuer_url", "");
+        const std::string client_id = cfg.value("client_id", "");
+        const std::string client_secret = cfg.value("client_secret", "");
+        const std::string redirect_uri = cfg.value("redirect_uri", "");
+        const std::string group_claim = cfg.value("group_claim", "groups");
+        const nlohmann::json role_map = nlohmann::json::parse(cfg.value("role_map_json", "{}"), nullptr, false);
+        const bool allow_local_http = (issuer.rfind("http://127.0.0.1", 0) == 0 || issuer.rfind("http://localhost", 0) == 0);
+
+        const auto disc = st->oidc_cache.fetch_discovery(issuer, allow_local_http);
+        if (!disc.ok) {
+            send_webui_json(res, 502, {{"ok", false}, {"error", "OIDC discovery failed: " + disc.error}});
+            return;
+        }
+        std::string tex_err;
+        const auto token_res = st->oidc_cache.exchange_code(
+            disc.token_endpoint, code, rec.code_verifier, redirect_uri,
+            client_id, client_secret, allow_local_http, &tex_err);
+        if (!token_res || !token_res->contains("id_token") || !(*token_res)["id_token"].is_string()) {
+            st->record_login_failure("oidc_cb:" + ip);
+            send_webui_json(res, 401, {{"ok", false}, {"error", tex_err.empty() ? "Token response missing id_token" : tex_err}});
+            return;
+        }
+        const std::string id_token = (*token_res)["id_token"].get<std::string>();
+        std::string jwks_err;
+        auto jwks = st->oidc_cache.fetch_jwks(disc.jwks_uri, false, allow_local_http, &jwks_err);
+        if (!jwks) {
+            send_webui_json(res, 502, {{"ok", false}, {"error", "JWKS fetch failed: " + jwks_err}});
+            return;
+        }
+        auto vr = oidc::verify_oidc_id_token(id_token, *jwks, issuer, client_id, expected_nonce, 0);
+        if (!vr.ok && vr.error.find("No matching JWK") != std::string::npos) {
+            if (auto jwks2 = st->oidc_cache.fetch_jwks(disc.jwks_uri, true, allow_local_http, &jwks_err)) {
+                vr = oidc::verify_oidc_id_token(id_token, *jwks2, issuer, client_id, expected_nonce, 0);
+            }
+        }
+        if (!vr.ok) {
+            st->record_login_failure("oidc_cb:" + ip);
+            if (cbp->on_auth_audit) cbp->on_auth_audit("webui_oidc:verify_failed", "rejected");
+            send_webui_json(res, 401, {{"ok", false}, {"error", "ID token rejected: " + vr.error}});
+            return;
+        }
+        const auto mapped = oidc::map_oidc_claims_to_rbac(vr.claims, group_claim, role_map);
+        if (!mapped.ok) {
+            if (cbp->on_auth_audit) cbp->on_auth_audit("webui_oidc:" + mapped.username, "denied_unmapped");
+            send_webui_json(res, 403, {{"ok", false}, {"error", mapped.error}});
+            return;
+        }
+        st->clear_login_failures("oidc_cb:" + ip);
+        WebUiIdentity ident{mapped.username, mapped.role, mapped.client_scope_id, false};
+        const auto [sid, csrf] = st->create_session(ident);
+        (void)csrf;
+        if (cbp->on_auth_audit) cbp->on_auth_audit("webui_oidc_login:" + ident.username + ":" + ident.role, "ok");
+        std::string sid_cookie = "mass_webui_sid=" + sid + "; HttpOnly; SameSite=Strict; Path=/";
+        if (st->use_tls) sid_cookie += "; Secure";
+        res.headers.emplace("Set-Cookie", sid_cookie);
+        apply_security_headers(res, false);
+        res.set_redirect("/", 302);
     });
 
     svr.Post("/api/auth/change-password", [st, cbp](const httplib::Request& req, httplib::Response& res) {
@@ -970,8 +1293,20 @@ void mount_webui_routes(
     svr.Post("/api/auth/logout", [st](const httplib::Request& req, httplib::Response& res) {
         if (!verify_same_origin_post(req, res)) return;
         const std::string sid = extract_cookie(req, "mass_webui_sid");
-        st->revoke_session(sid);
-        res.set_header("Set-Cookie", "mass_webui_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+        if (!sid.empty()) {
+            const auto rec = st->validate_session_record(sid);
+            if (rec) {
+                const std::string got_csrf = req.get_header_value("X-MASS-CSRF");
+                if (!got_csrf.empty() && !crypto::constant_time_equals(got_csrf, rec->csrf_token)) {
+                    send_webui_json(res, 403, {{"ok", false}, {"error", "Invalid CSRF token"}});
+                    return;
+                }
+            }
+            st->revoke_session(sid);
+        }
+        std::string cookie = "mass_webui_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0";
+        if (st->use_tls) cookie += "; Secure";
+        res.set_header("Set-Cookie", cookie);
         send_webui_json(res, 200, {{"ok", true}});
     });
 
@@ -1479,11 +1814,23 @@ void mount_webui_routes(
     svr.Post(R"(/api/rmm/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
         dispatch_rmm("POST", req, res);
     });
+    svr.Put(R"(/api/rmm/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
+        dispatch_rmm("PUT", req, res);
+    });
+    svr.Delete(R"(/api/rmm/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
+        dispatch_rmm("DELETE", req, res);
+    });
     svr.Get(R"(/api/fleet/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
         dispatch_rmm("GET", req, res);
     });
     svr.Post(R"(/api/fleet/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
         dispatch_rmm("POST", req, res);
+    });
+    svr.Put(R"(/api/fleet/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
+        dispatch_rmm("PUT", req, res);
+    });
+    svr.Delete(R"(/api/fleet/(.+))", [dispatch_rmm](const httplib::Request& req, httplib::Response& res) {
+        dispatch_rmm("DELETE", req, res);
     });
     svr.Get("/api/health", [st, cbp](const httplib::Request& req, httplib::Response& res) {
         WebUiIdentity ident;
@@ -1543,6 +1890,12 @@ void run_master_webui_server(
 
     const bool loopback = is_loopback_host(cfg.bind_host);
     state.use_tls = !loopback;
+    g_webui_tls_active.store(state.use_tls);
+    if (callbacks.bind_session_revoker) {
+        callbacks.bind_session_revoker([&state](const std::string& username) {
+            state.revoke_user_sessions(username);
+        });
+    }
     const bool pwd_configured = callbacks.get_password_hash && !callbacks.get_password_hash().empty();
 
     auto print_banner = [&](const std::string& scheme) {

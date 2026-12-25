@@ -141,7 +141,7 @@ public:
     bool revoke_node_join_token(const std::string& token_id, std::int64_t client_scope_id = 0);
 
     bool revoke_cert(const std::string& serial, const std::string& node_id, const std::string& reason = "");
-    bool is_cert_revoked(const std::string& serial);
+    bool is_cert_revoked(const std::string& serial) const;
     std::vector<RevokedCertRecord> list_revoked_certs();
 
     NodeRegisterResult register_or_update_node(const NodeRecord& node, int deprecated_max_nodes = 0);
